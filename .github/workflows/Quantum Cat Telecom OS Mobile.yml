@@ -460,49 +460,49 @@ jobs:
           sleep 60
 
           cat > qmp_demo.py <<'EOF'
-import socket, json, time
+          import socket, json, time
 
-s = socket.socket(socket.AF_UNIX)
-s.connect("/tmp/qmp.sock")
-f = s.makefile("rw")
-f.readline()
+          s = socket.socket(socket.AF_UNIX)
+          s.connect("/tmp/qmp.sock")
+          f = s.makefile("rw")
+          f.readline()
 
-def q(cmd, args=None):
-    m = {"execute": cmd}
-    if args: m["arguments"] = args
-    f.write(json.dumps(m)+"\n"); f.flush()
-    r = f.readline()
-    if '"error"' in r:
-        print("QMP error:", r); raise SystemExit(1)
-    return r
+          def q(cmd, args=None):
+              m = {"execute": cmd}
+              if args: m["arguments"] = args
+              f.write(json.dumps(m)+"\n"); f.flush()
+              r = f.readline()
+              if '"error"' in r:
+                  print("QMP error:", r); raise SystemExit(1)
+              return r
 
-def key(code):
-    q("send-key", {"keys":[{"type":"qcode","data":code}]})
-    time.sleep(0.4)
+          def key(code):
+              q("send-key", {"keys":[{"type":"qcode","data":code}]})
+              time.sleep(0.4)
 
-def shot(name):
-    q("screendump", {"filename": name})
-    time.sleep(0.5)
+          def shot(name):
+              q("screendump", {"filename": name})
+              time.sleep(0.5)
 
-q("qmp_capabilities")
+          q("qmp_capabilities")
 
-shot("screen-home.ppm")
+          shot("screen-home.ppm")
 
-key("down")
-key("ret")
-time.sleep(2.0)
-shot("screen-settings.ppm")
+          key("down")
+          key("ret")
+          time.sleep(2.0)
+          shot("screen-settings.ppm")
 
-key("esc")
-for _ in range(5):
-    key("down")
-key("ret")
-time.sleep(2.0)
-shot("screen-clock.ppm")
+          key("esc")
+          for _ in range(5):
+              key("down")
+          key("ret")
+          time.sleep(2.0)
+          shot("screen-clock.ppm")
 
-q("quit")
-print("Все три скриншота сняты")
-EOF
+          q("quit")
+          print("Все три скриншота сняты")
+          EOF
 
           python3 qmp_demo.py
 
@@ -515,11 +515,18 @@ EOF
               exit 1
             fi
           done
+
+          if grep -q "не запустился" serial.log; then
+            echo "GUI не отрисовался:"
+            tail -20 serial.log
+            exit 1
+          fi
+
           echo "Скриншоты готовы:"
           ls -lh quantum-cat-*.png
 
           echo "=== Что говорила система ==="
-          grep -i -A 5 "quantum\|Launcher" serial.log || tail -20 serial.log
+          grep -i -A 5 "quantum" serial.log || tail -20 serial.log
 
       - name: Сохранение результатов
         uses: actions/upload-artifact@v5
