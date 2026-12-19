@@ -1,6 +1,5 @@
 name: Build ArrowOS ROM
 
-
 on:
   workflow_dispatch:
     inputs:
@@ -58,19 +57,30 @@ jobs:
     - name: Cleanup
       uses: rokibhasansagar/slimhub_actions@main
 
+    - name: Free Disk Space
+      uses: jlumbroso/free-disk-space@main
+      with:
+        tool-cache: true
+        android: true
+        dotnet: true
+        haskell: true
+        large-packages: true
+        docker-images: true
+        swap-storage: false
+
     - name: Initialize workspace
       run: |
         mkdir workspace
         cd workspace
         echo "workspace-folder=$(pwd)" >> $GITHUB_OUTPUT
       id: pwd
-      
+
     - name: Setup Java
       uses: actions/setup-java@v4
       with:
         distribution: 'oracle'
         java-version: 22
-      
+
     - name: Prepare the build environment
       run: |
         cd ${{ steps.pwd.outputs.workspace-folder }}
