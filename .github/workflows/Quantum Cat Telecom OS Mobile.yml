@@ -28,6 +28,9 @@ jobs:
           sed -i 's/^CONFIG_DEBUG_INFO_BTF=y/# CONFIG_DEBUG_INFO_BTF is not set/' .config
           sed -i 's/^CONFIG_DEBUG_INFO=y/# CONFIG_DEBUG_INFO is not set/' .config
           echo CONFIG_DRM_VIRTIO_GPU=y >> .config
+          echo CONFIG_INPUT=y >> .config
+          echo CONFIG_INPUT_EVDEV=y >> .config
+          echo CONFIG_VIRTIO_INPUT=y >> .config
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc) Image
 
@@ -53,6 +56,9 @@ jobs:
           #include <unistd.h>
           #include <stdint.h>
           #include <string.h>
+          #include <time.h>
+          #include <sys/select.h>
+          #include <linux/input.h>
 
           #define W 1024
           #define H 768
@@ -84,31 +90,68 @@ jobs:
                   if(l>0) hline(x,cy+d,l,c);
               }
           }
-          static void draw_char(char ch,int x,int y,int s,uint32_t c){
-              static const uint8_t A[7]={14,17,17,31,17,17,17};
-              static const uint8_t C[7]={14,17,16,16,16,17,14};
-              static const uint8_t E[7]={31,16,16,30,16,16,31};
-              static const uint8_t G[7]={14,17,16,23,17,17,15};
-              static const uint8_t M[7]={17,27,21,17,17,17,17};
-              static const uint8_t N[7]={17,25,21,19,17,17,17};
-              static const uint8_t Q[7]={14,17,17,17,21,14,1};
-              static const uint8_t S[7]={15,16,16,14,1,1,30};
-              static const uint8_t T[7]={31,4,4,4,4,4,4};
-              static const uint8_t U[7]={17,17,17,17,17,17,14};
-              static const uint8_t D0[7]={14,17,19,21,25,17,14};
-              static const uint8_t D1[7]={4,12,4,4,4,4,14};
-              static const uint8_t D2[7]={14,17,1,6,8,16,31};
-              static const uint8_t D3[7]={30,1,1,14,1,1,30};
-              static const uint8_t CO[7]={0,4,0,0,4,0,0};
-              const uint8_t *g=0;
-              switch(ch){
-                  case 'A':g=A;break; case 'C':g=C;break; case 'E':g=E;break;
-                  case 'G':g=G;break; case 'M':g=M;break; case 'N':g=N;break;
-                  case 'Q':g=Q;break; case 'S':g=S;break; case 'T':g=T;break;
-                  case 'U':g=U;break; case '0':g=D0;break; case '1':g=D1;break;
-                  case '2':g=D2;break; case '3':g=D3;break; case ':':g=CO;break;
-                  default: return;
+          static void tri_left(int x,int cy,int len,uint32_t c){
+              for(int d=-len;d<=len;d++){
+                  int l=len-((d<0)?-d:d);
+                  if(l>0) hline(x-l,cy+d,l,c);
               }
+          }
+
+          /* ---- шрифт 5x7 ---- */
+          static const uint8_t G_A[7]={0x0E,0x11,0x11,0x1F,0x11,0x11,0x11};
+          static const uint8_t G_B[7]={0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E};
+          static const uint8_t G_C[7]={0x0E,0x11,0x10,0x10,0x10,0x11,0x0E};
+          static const uint8_t G_E[7]={0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F};
+          static const uint8_t G_F[7]={0x1F,0x10,0x10,0x1E,0x10,0x10,0x10};
+          static const uint8_t G_G[7]={0x0E,0x11,0x10,0x17,0x11,0x11,0x0F};
+          static const uint8_t G_H[7]={0x11,0x11,0x11,0x1F,0x11,0x11,0x11};
+          static const uint8_t G_I[7]={0x0E,0x04,0x04,0x04,0x04,0x04,0x0E};
+          static const uint8_t G_K[7]={0x11,0x12,0x14,0x18,0x14,0x12,0x11};
+          static const uint8_t G_L[7]={0x10,0x10,0x10,0x10,0x10,0x10,0x1F};
+          static const uint8_t G_M[7]={0x11,0x1B,0x15,0x15,0x11,0x11,0x11};
+          static const uint8_t G_N[7]={0x11,0x19,0x15,0x13,0x11,0x11,0x11};
+          static const uint8_t G_O[7]={0x0E,0x11,0x11,0x11,0x11,0x11,0x0E};
+          static const uint8_t G_P[7]={0x1E,0x11,0x11,0x1E,0x10,0x10,0x10};
+          static const uint8_t G_Q[7]={0x0E,0x11,0x11,0x11,0x15,0x0E,0x01};
+          static const uint8_t G_R[7]={0x1E,0x11,0x11,0x1E,0x14,0x12,0x11};
+          static const uint8_t G_S[7]={0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E};
+          static const uint8_t G_T[7]={0x1F,0x04,0x04,0x04,0x04,0x04,0x04};
+          static const uint8_t G_U[7]={0x11,0x11,0x11,0x11,0x11,0x11,0x0E};
+          static const uint8_t G_V[7]={0x11,0x11,0x11,0x11,0x11,0x0A,0x04};
+          static const uint8_t G_W[7]={0x11,0x11,0x11,0x15,0x15,0x15,0x0A};
+          static const uint8_t G_Y[7]={0x11,0x11,0x0A,0x04,0x04,0x04,0x04};
+          static const uint8_t G_0[7]={0x0E,0x11,0x13,0x15,0x19,0x11,0x0E};
+          static const uint8_t G_1[7]={0x04,0x0C,0x04,0x04,0x04,0x04,0x0E};
+          static const uint8_t G_2[7]={0x0E,0x11,0x01,0x02,0x04,0x08,0x1F};
+          static const uint8_t G_3[7]={0x1E,0x01,0x01,0x0E,0x01,0x01,0x1E};
+          static const uint8_t G_4[7]={0x02,0x06,0x0A,0x12,0x1F,0x02,0x02};
+          static const uint8_t G_5[7]={0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E};
+          static const uint8_t G_6[7]={0x0E,0x10,0x10,0x1E,0x11,0x11,0x0E};
+          static const uint8_t G_7[7]={0x1F,0x01,0x02,0x04,0x08,0x08,0x08};
+          static const uint8_t G_8[7]={0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E};
+          static const uint8_t G_9[7]={0x0E,0x11,0x11,0x0F,0x01,0x01,0x0E};
+          static const uint8_t G_CO[7]={0x00,0x04,0x00,0x00,0x00,0x04,0x00};
+          static const uint8_t G_DT[7]={0x00,0x00,0x00,0x00,0x00,0x00,0x04};
+
+          static const uint8_t *glyph(char ch){
+              switch(ch){
+                  case 'A':return G_A; case 'B':return G_B; case 'C':return G_C;
+                  case 'E':return G_E; case 'F':return G_F; case 'G':return G_G;
+                  case 'H':return G_H; case 'I':return G_I; case 'K':return G_K;
+                  case 'L':return G_L; case 'M':return G_M; case 'N':return G_N;
+                  case 'O':return G_O; case 'P':return G_P; case 'Q':return G_Q;
+                  case 'R':return G_R; case 'S':return G_S; case 'T':return G_T;
+                  case 'U':return G_U; case 'V':return G_V; case 'W':return G_W;
+                  case 'Y':return G_Y; case '0':return G_0; case '1':return G_1;
+                  case '2':return G_2; case '3':return G_3; case '4':return G_4;
+                  case '5':return G_5; case '6':return G_6; case '7':return G_7;
+                  case '8':return G_8; case '9':return G_9; case ':':return G_CO;
+                  case '.':return G_DT; default: return 0;
+              }
+          }
+          static void draw_char(char ch,int x,int y,int s,uint32_t c){
+              const uint8_t *g=glyph(ch);
+              if(!g) return;
               for(int r=0;r<7;r++) for(int b=0;b<5;b++)
                   if(g[r]&(1<<(4-b))) fill(x+b*s,y+r*s,s,s,c);
           }
@@ -120,8 +163,8 @@ jobs:
               draw_text(s, cx - text_w(s,sc)/2, y, sc, c);
           }
 
+          /* ---- иконки ---- */
           enum {I_CAT,I_GEAR,I_PLAY,I_MAIL,I_CAM,I_PHONE,I_MUSIC,I_GLOBE};
-
           static void icon_body(int kind,int x,int y){
               int cx=x+42, cy=y+42;
               uint32_t w=rgb(255,255,255), d=rgb(30,40,55);
@@ -138,28 +181,27 @@ jobs:
                   hline(x+64,y+46,14,w); hline(x+64,y+54,14,w);
                   break; }
               case I_GEAR: {
-                  uint32_t b=rgb(40,120,230);
+                  uint32_t b=rgb(90,140,240);
                   circle(cx,cy,24,b);
                   fill(cx-7,cy-34,14,14,b); fill(cx-7,cy+20,14,14,b);
                   fill(cx-34,cy-7,14,14,b); fill(cx+20,cy-7,14,14,b);
                   circle(cx,cy,10,rgb(25,45,90));
                   break; }
-              case I_PLAY:
-                  tri(x+30,cy,28,w);
-                  break;
+              case I_PLAY: tri(x+30,cy,28,w); break;
               case I_MAIL: {
-                  uint32_t k=rgb(90,60,160);
-                  roundrect(x+10,y+24,64,42,8,w);
+                  uint32_t k=rgb(230,230,255);
+                  roundrect(x+10,y+24,64,42,8,k);
                   for(int i=0;i<=30;i++){
-                      px(x+12+i,y+26+i*18/30,k); px(x+12+i,y+27+i*18/30,k);
-                      px(x+72-i,y+26+i*18/30,k); px(x+72-i,y+27+i*18/30,k);
+                      px(x+12+i,y+26+i*18/30,rgb(90,60,160));
+                      px(x+12+i,y+27+i*18/30,rgb(90,60,160));
+                      px(x+72-i,y+26+i*18/30,rgb(90,60,160));
+                      px(x+72-i,y+27+i*18/30,rgb(90,60,160));
                   }
                   break; }
               case I_CAM:
                   roundrect(x+8,y+26,68,42,8,d);
                   fill(x+30,y+18,24,10,d);
-                  circle(cx,y+47,15,w);
-                  circle(cx,y+47,8,d);
+                  circle(cx,y+47,15,w); circle(cx,y+47,8,d);
                   break;
               case I_PHONE:
                   roundrect(x+26,y+6,32,72,8,w);
@@ -175,9 +217,7 @@ jobs:
               case I_GLOBE: {
                   uint32_t b=rgb(0,170,190);
                   circle(cx,cy,26,w);
-                  hline(x+16,cy,52,b);
-                  hline(x+20,cy-12,44,b);
-                  hline(x+20,cy+12,44,b);
+                  hline(x+16,cy,52,b); hline(x+20,cy-12,44,b); hline(x+20,cy+12,44,b);
                   for(int j=-24;j<=24;j++){
                       int hw=24-(j*j)/48;
                       px(cx+hw,cy+j,b); px(cx-hw,cy+j,b);
@@ -185,73 +225,194 @@ jobs:
                   break; }
               }
           }
-          static void app(int kind,int x,int y,uint32_t bg){
-              roundrect(x,y,84,84,24,bg);
+          static const uint32_t app_col[8]={
+              rgb(255,150,40),rgb(90,140,240),rgb(40,190,90),rgb(120,70,200),
+              rgb(0,170,190),rgb(210,60,90),rgb(220,80,150),rgb(90,160,255)};
+          static const char *app_name[8]={"CAT","GEAR","GAMES","MAIL","CAMERA","PHONE","MUSIC","GLOBE"};
+          static void app(int kind,int x,int y){
+              roundrect(x,y,84,84,24,app_col[kind]);
               icon_body(kind,x,y);
           }
 
-          int main(void){
-              int fd=open("/dev/fb0",O_RDWR);
-              if(fd<0){ perror("fb0"); return 1; }
-              uint32_t white=rgb(255,255,255), dim=rgb(210,215,240);
+          /* ---- экраны ---- */
+          enum {V_HOME,V_SETTINGS,V_CLOCK,V_APP};
+          static int view=V_HOME, sel=0, app_kind=0;
 
-              /* обои: сине-фиолетовый градиент со светлыми полосами */
+          static void wallpaper(void){
               for(int y=0;y<H;y++)
                   for(int x=0;x<W;x++){
                       int k=((x+y)/48)%9;
                       int add=(k==0)?18:(k==4?6:0);
                       fb[y][x]=rgb(18+(y*30/H)+add, 12+(y*8/H)+add/2, 60+(y*60/H)+add);
                   }
-
-              /* статус-бар */
+          }
+          static void status_bar(void){
               fill(0,0,W,36,rgb(8,8,16));
-              /* логотип-кот слева */
+              /* логотип-кот */
               fill(24,8,6,6,rgb(255,170,60)); fill(34,8,6,6,rgb(255,170,60));
               fill(20,12,26,14,rgb(255,170,60));
               fill(25,16,4,4,rgb(20,20,30)); fill(37,16,4,4,rgb(20,20,30));
-              /* индикатор сети */
+              uint32_t white=rgb(255,255,255);
               for(int i=0;i<4;i++) fill(824+i*9,30-(i+1)*5,6,(i+1)*5,white);
-              /* батарея */
               roundrect(880,9,30,18,4,white); fill(911,14,3,8,white);
-              /* часы */
-              draw_text("12:30",960,11,2,white);
-
-              /* название системы */
-              draw_text_c("QUANTUM CAT",512,54,3,rgb(230,235,255));
-
-              /* поисковая строка */
-              roundrect(312,108,400,48,24,rgb(38,42,74));
-              circle(342,132,10,rgb(160,165,200));
-              fill(348,138,6,4,rgb(160,165,200));
-
-              /* сетка приложений */
+              time_t now=time(NULL);
+              struct tm *tm=localtime(&now);
+              char buf[16];
+              snprintf(buf,sizeof(buf),"%02d:%02d",tm->tm_hour,tm->tm_min);
+              draw_text(buf, W-16-text_w(buf,2), 11, 2, white);
+          }
+          static void render_home(void){
+              wallpaper();
+              status_bar();
               int xs[4]={254,398,542,686};
-              app(I_CAT,  xs[0],200,rgb(255,150,40));
-              app(I_GEAR, xs[1],200,rgb(40,120,230));
-              app(I_PLAY, xs[2],200,rgb(40,190,90));
-              app(I_MAIL, xs[3],200,rgb(120,70,200));
-              app(I_CAM,  xs[0],360,rgb(0,170,190));
-              app(I_PHONE,xs[1],360,rgb(210,60,90));
-              app(I_MUSIC,xs[2],360,rgb(220,80,150));
-              app(I_GLOBE,xs[3],360,rgb(90,160,255));
-              draw_text_c("CAT",   xs[0]+42,292,2,dim);
-              draw_text_c("GEAR",  xs[1]+42,292,2,dim);
-              draw_text_c("GAMES", xs[2]+42,292,2,dim);
-              draw_text_c("MAIL",  xs[3]+42,292,2,dim);
-              draw_text_c("CAMERA",xs[0]+42,452,2,dim);
-              draw_text_c("PHONE", xs[1]+42,452,2,dim);
-              draw_text_c("MUSIC", xs[2]+42,452,2,dim);
-              draw_text_c("GLOBE", xs[3]+42,452,2,dim);
-
-              /* док снизу */
+              for(int i=0;i<8;i++){
+                  int gx=xs[i%4], gy=200+(i/4)*160;
+                  if(i==sel) roundrect(gx-6,gy-6,96,96,28,rgb(255,255,255));
+                  app(i,gx,gy);
+                  draw_text_c(app_name[i], gx+42, gy+92, 2, rgb(210,215,240));
+              }
               roundrect(230,598,564,120,28,rgb(24,28,54));
-              app(I_PHONE,xs[0]+30,614,rgb(210,60,90));
-              app(I_MAIL, xs[1]+30,614,rgb(120,70,200));
-              app(I_CAM,  xs[2]+30,614,rgb(0,170,190));
-              app(I_GEAR, xs[3]+30,614,rgb(40,120,230));
+              app(I_PHONE,xs[0]+30,614);
+              app(I_MAIL, xs[1]+30,614);
+              app(I_CAM,  xs[2]+30,614);
+              app(I_GEAR, xs[3]+30,614);
+          }
+          static void render_settings(void){
+              fill(0,0,W,H,rgb(16,18,28));
+              status_bar();
+              fill(0,36,W,64,rgb(30,34,60));
+              tri_left(60,68,14,rgb(255,255,255));
+              draw_text("SETTINGS",100,56,2,rgb(255,255,255));
 
-              lseek(fd,0,SEEK_SET);
-              if(write(fd,fb,sizeof(fb))<0){ perror("write"); return 1; }
+              time_t now=time(NULL);
+              struct tm *tm=localtime(&now);
+              char v[128];
+
+              snprintf(v,sizeof(v),"%02d:%02d:%02d UTC",tm->tm_hour,tm->tm_min,tm->tm_sec);
+              draw_text("TIME",80,160,2,rgb(150,158,190));
+              draw_text(v,W-80-text_w(v,2),160,2,rgb(255,255,255));
+
+              double up=0;
+              FILE *f=fopen("/proc/uptime","r");
+              if(f){ fscanf(f,"%lf",&up); fclose(f); }
+              snprintf(v,sizeof(v),"%d:%02d:%02d",(int)up/3600,((int)up/60)%60,(int)up%60);
+              draw_text("UPTIME",80,240,2,rgb(150,158,190));
+              draw_text(v,W-80-text_w(v,2),240,2,rgb(255,255,255));
+
+              long mtot=0,mavail=0;
+              f=fopen("/proc/meminfo","r");
+              if(f){
+                  char line[128];
+                  while(fgets(line,sizeof(line),f)){
+                      if(!strncmp(line,"MemTotal:",9)) sscanf(line+9,"%ld",&mtot);
+                      if(!strncmp(line,"MemAvailable:",13)) sscanf(line+13,"%ld",&mavail);
+                  }
+                  fclose(f);
+              }
+              snprintf(v,sizeof(v),"%ldM OF %ldM",mavail/1024,mtot/1024);
+              draw_text("MEMORY",80,320,2,rgb(150,158,190));
+              draw_text(v,W-80-text_w(v,2),320,2,rgb(255,255,255));
+
+              v[0]=0;
+              f=fopen("/proc/sys/kernel/osrelease","r");
+              if(f){ fgets(v,sizeof(v),f); fclose(f);
+                     v[strcspn(v,"\n")]=0; }
+              if(!v[0]) snprintf(v,sizeof(v),"UNKNOWN");
+              draw_text("KERNEL",80,400,2,rgb(150,158,190));
+              draw_text(v,W-80-text_w(v,2),400,2,rgb(255,255,255));
+
+              fill(0,470,W,2,rgb(40,46,80));
+              snprintf(v,sizeof(v),"QUANTUM CAT OS 1.0");
+              draw_text_c(v,512,520,2,rgb(110,120,160));
+          }
+          static void render_clock(void){
+              fill(0,0,W,H,rgb(10,12,24));
+              status_bar();
+              time_t now=time(NULL);
+              struct tm *tm=localtime(&now);
+              char v[32];
+              snprintf(v,sizeof(v),"%02d:%02d:%02d",tm->tm_hour,tm->tm_min,tm->tm_sec);
+              draw_text_c(v,512,260,8,rgb(255,255,255));
+              snprintf(v,sizeof(v),"%04d.%02d.%02d",tm->tm_year+1900,tm->tm_mon+1,tm->tm_mday);
+              draw_text_c(v,512,420,3,rgb(160,168,210));
+              draw_text_c("UTC",512,490,2,rgb(110,120,160));
+          }
+          static void render_app_screen(void){
+              fill(0,0,W,H,rgb(14,16,30));
+              status_bar();
+              fill(0,36,W,64,rgb(28,32,58));
+              tri_left(60,68,14,rgb(255,255,255));
+              draw_text(app_name[app_kind],100,56,2,rgb(255,255,255));
+              app(app_kind,470,300);
+              draw_text_c(app_name[app_kind],512,410,3,rgb(230,235,255));
+              draw_text_c("COMING SOON",512,470,2,rgb(120,130,170));
+          }
+          static void render_view(void){
+              switch(view){
+                  case V_HOME: render_home(); break;
+                  case V_SETTINGS: render_settings(); break;
+                  case V_CLOCK: render_clock(); break;
+                  default: render_app_screen(); break;
+              }
+          }
+
+          static void open_app(int i){
+              if(i==1) view=V_SETTINGS;
+              else if(i==6) view=V_CLOCK;
+              else { view=V_APP; app_kind=i; }
+          }
+
+          int main(void){
+              int fds[4], nfd=0;
+              for(int i=0;i<4;i++){
+                  char p[64];
+                  snprintf(p,sizeof(p),"/dev/input/event%d",i);
+                  int f=open(p,O_RDONLY|O_NONBLOCK);
+                  if(f>=0) fds[nfd++]=f;
+              }
+              int fd=open("/dev/fb0",O_RDWR);
+              if(fd<0){ perror("fb0"); return 1; }
+              if(!nfd) fprintf(stderr,"нет клавиатуры, только просмотр\n");
+
+              int last_min=-1, need=1;
+              for(;;){
+                  int redraw=need;
+                  time_t now=time(NULL);
+                  if(view==V_HOME){ if((int)(now/60)!=last_min){ last_min=now/60; redraw=1; } }
+                  else redraw=1;
+                  if(redraw){
+                      render_view();
+                      lseek(fd,0,SEEK_SET);
+                      if(write(fd,fb,sizeof(fb))<0){ perror("write"); return 1; }
+                      need=0;
+                  }
+                  fd_set rf; FD_ZERO(&rf);
+                  int mx=0;
+                  for(int i=0;i<nfd;i++){ FD_SET(fds[i],&rf); if(fds[i]>mx) mx=fds[i]; }
+                  struct timeval tv={0,200000};
+                  if(select(mx+1,&rf,NULL,NULL,&tv)>0){
+                      struct input_event ev;
+                      for(int i=0;i<nfd;i++){
+                          if(!FD_ISSET(fds[i],&rf)) continue;
+                          ssize_t n;
+                          while((n=read(fds[i],&ev,sizeof(ev)))==sizeof(ev)){
+                              if(ev.type!=EV_KEY||ev.value!=1) continue;
+                              need=1;
+                              if(view==V_HOME){
+                                  switch(ev.code){
+                                      case KEY_RIGHT: sel=(sel+1)%8; break;
+                                      case KEY_LEFT:  sel=(sel+7)%8; break;
+                                      case KEY_DOWN:  sel=(sel+4)%8; break;
+                                      case KEY_UP:    sel=(sel+4)%8; break;
+                                      case KEY_ENTER: open_app(sel); break;
+                                  }
+                              } else if(ev.code==KEY_ESC||ev.code==KEY_BACK||ev.code==KEY_ENTER){
+                                  view=V_HOME;
+                              }
+                          }
+                      }
+                  }
+              }
               return 0;
           }
           EOF
@@ -281,46 +442,100 @@ jobs:
 
       - name: Сборка initramfs
         run: |
-          mkdir -p rootfs/proc rootfs/sys rootfs/dev rootfs/tmp
+          mkdir -p rootfs/proc rootfs/sys rootfs/dev rootfs/tmp rootfs/dev/input
           sudo mknod -m 622 rootfs/dev/console c 5 1
           sudo mknod -m 666 rootfs/dev/null c 1 3
           cd rootfs
           find . | cpio -o -H newc | gzip > ../quantum-cat-initramfs.gz
 
-      - name: Запуск в QEMU (ARM64 + виртуальная видеокарта)
+      - name: Запуск в QEMU, управление и скриншоты
         run: |
           qemu-system-aarch64 -M virt -cpu cortex-a57 -m 512M \
             -kernel linux-6.6/arch/arm64/boot/Image \
             -initrd quantum-cat-initramfs.gz \
             -append "console=ttyAMA0" \
-            -device virtio-gpu-pci -display none \
+            -device virtio-gpu-pci \
+            -device virtio-keyboard-pci \
+            -display none \
             -qmp unix:/tmp/qmp.sock,server,nowait \
             -serial file:serial.log &
-          echo "Ожидание загрузки системы..."
-          sleep 40
-          cat > qmp_shot.py <<'EOF'
-          import socket, json
-          s = socket.socket(socket.AF_UNIX)
-          s.connect("/tmp/qmp.sock")
-          f = s.makefile("rw")
-          f.readline()
-          f.write(json.dumps({"execute":"qmp_capabilities"})+"\n"); f.flush(); f.readline()
-          f.write(json.dumps({"execute":"screendump","arguments":{"filename":"screen.ppm"}})+"\n"); f.flush(); f.readline()
-          f.write(json.dumps({"execute":"quit"})+"\n"); f.flush()
-          print("Скриншот снят")
-          EOF
-          python3 qmp_shot.py
-          python3 -c "from PIL import Image; Image.open('screen.ppm').save('quantum-cat-gui.png')"
+
+          echo "Ждём загрузки ядра и GUI (60 секунд)..."
+          sleep 60
+
+          cat > qmp_demo.py <<'EOF'
+import socket, json, time
+
+s = socket.socket(socket.AF_UNIX)
+s.connect("/tmp/qmp.sock")
+f = s.makefile("rw")
+f.readline()
+
+def q(cmd, args=None):
+    m = {"execute": cmd}
+    if args: m["arguments"] = args
+    f.write(json.dumps(m)+"\n"); f.flush()
+    r = f.readline()
+    if '"error"' in r:
+        print("QMP error:", r); raise SystemExit(1)
+    return r
+
+def key(code):
+    q("send-key", {"keys":[{"type":"qcode","data":code}]})
+    time.sleep(0.4)
+
+def shot(name):
+    q("screendump", {"filename": name})
+    time.sleep(0.5)
+
+q("qmp_capabilities")
+
+# 1. Главный экран
+shot("screen-home.ppm")
+
+# 2. Стрелка вниз -> Enter: открываем Settings
+key("down")
+key("ret")
+time.sleep(2.0)
+shot("screen-settings.ppm")
+
+# 3. Esc -> домой, к иконке MUSIC (часы): ещё 5 вниз + Enter
+key("esc")
+for _ in range(5):
+    key("down")
+key("ret")
+time.sleep(2.0)
+shot("screen-clock.ppm")
+
+q("quit")
+print("Все три скриншота сняты")
+EOF
+
+          python3 qmp_demo.py
+
+          python3 -c "from PIL import Image; Image.open('screen-home.ppm').save('quantum-cat-home.png'); Image.open('screen-settings.ppm').save('quantum-cat-settings.png'); Image.open('screen-clock.ppm').save('quantum-cat-clock.png')"
+
+          for f in quantum-cat-home.png quantum-cat-settings.png quantum-cat-clock.png; do
+            if [ ! -s "$f" ]; then
+              echo "Не создан скриншот: $f"
+              tail -20 serial.log || true
+              exit 1
+            fi
+          done
+          echo "Скриншоты готовы:"
+          ls -lh quantum-cat-*.png
+
           echo "=== Что говорила система ==="
           grep -i -A 5 "quantum\|Launcher" serial.log || tail -20 serial.log
 
       - name: Сохранение результатов
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: quantum-cat-os-arm64-gui
           path: |
             linux-6.6/arch/arm64/boot/Image
             quantum-cat-initramfs.gz
-            quantum-cat-gui.png
-            screen.ppm
+            quantum-cat-home.png
+            quantum-cat-settings.png
+            quantum-cat-clock.png
             serial.log
