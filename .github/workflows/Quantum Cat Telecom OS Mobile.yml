@@ -19,8 +19,10 @@ jobs:
 
       - name: Компиляция ядра Linux для ARM64
         run: |
-          wget -q https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.6.tar.xz
-          wget -q https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc
+          wget -q https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.6.tar.xz \
+            || (sleep 10 && wget -q https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.6.tar.xz)
+          wget -q https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc \
+            || (sleep 10 && wget -q https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc)
           grep " linux-6.6.tar.xz$" sha256sums.asc | sha256sum -c -
           tar xf linux-6.6.tar.xz
           cd linux-6.6
@@ -32,11 +34,13 @@ jobs:
           echo CONFIG_INPUT_EVDEV=y >> .config
           echo CONFIG_VIRTIO_INPUT=y >> .config
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc) Image
+          # ИСПРАВЛЕНО: -j2 вместо -j$(nproc) — компилятор больше не убивается по нехватке памяти
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j2 Image
 
       - name: Компиляция BusyBox для ARM64
         run: |
-          wget -q https://busybox.net/downloads/busybox-1.38.0.tar.bz2
+          wget -q https://busybox.net/downloads/busybox-1.38.0.tar.bz2 \
+            || (sleep 10 && wget -q https://busybox.net/downloads/busybox-1.38.0.tar.bz2)
           wget -q https://busybox.net/downloads/busybox-1.38.0.tar.bz2.sha256
           sha256sum -c busybox-1.38.0.tar.bz2.sha256
           tar xf busybox-1.38.0.tar.bz2
@@ -44,7 +48,7 @@ jobs:
           make defconfig
           sed -i 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
           sed -i 's/^CONFIG_TC=y/# CONFIG_TC is not set/' .config
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc)
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j2
           mkdir -p ../rootfs
           make CONFIG_PREFIX=../rootfs ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- install
 
@@ -97,6 +101,7 @@ jobs:
               }
           }
 
+          /* ---- шрифт 5x7 ---- */
           static const uint8_t G_A[7]={0x0E,0x11,0x11,0x1F,0x11,0x11,0x11};
           static const uint8_t G_B[7]={0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E};
           static const uint8_t G_C[7]={0x0E,0x11,0x10,0x10,0x10,0x11,0x0E};
@@ -162,6 +167,7 @@ jobs:
               draw_text(s, cx - text_w(s,sc)/2, y, sc, c);
           }
 
+          /* ---- иконки ---- */
           enum {I_CAT,I_GEAR,I_PLAY,I_MAIL,I_CAM,I_PHONE,I_MUSIC,I_GLOBE};
           static void icon_body(int kind,int x,int y){
               int cx=x+42, cy=y+42;
@@ -232,6 +238,7 @@ jobs:
               icon_body(kind,x,y);
           }
 
+          /* ---- экраны ---- */
           enum {V_HOME,V_SETTINGS,V_CLOCK,V_APP};
           static int view=V_HOME, sel=0, app_kind=0;
 
@@ -245,6 +252,7 @@ jobs:
           }
           static void status_bar(void){
               fill(0,0,W,36,rgb(8,8,16));
+              /* логотип-кот */
               fill(24,8,6,6,rgb(255,170,60)); fill(34,8,6,6,rgb(255,170,60));
               fill(20,12,26,14,rgb(255,170,60));
               fill(25,16,4,4,rgb(20,20,30)); fill(37,16,4,4,rgb(20,20,30));
