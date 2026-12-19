@@ -3,6 +3,9 @@ name: Сборка Quantum Cat Telecom OS (ARM64, Android-стиль)
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,6 +20,8 @@ jobs:
       - name: Компиляция ядра Linux для ARM64
         run: |
           wget -q https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.6.tar.xz
+          wget -q https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc
+          grep " linux-6.6.tar.xz$" sha256sums.asc | sha256sum -c -
           tar xf linux-6.6.tar.xz
           cd linux-6.6
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
@@ -28,9 +33,11 @@ jobs:
 
       - name: Компиляция BusyBox для ARM64
         run: |
-          wget -q https://busybox.net/downloads/busybox-1.37.2.tar.bz2
-          tar xf busybox-1.37.2.tar.bz2
-          cd busybox-1.37.2
+          wget -q https://busybox.net/downloads/busybox-1.38.0.tar.bz2
+          wget -q https://busybox.net/downloads/busybox-1.38.0.tar.bz2.sha256
+          sha256sum -c busybox-1.38.0.tar.bz2.sha256
+          tar xf busybox-1.38.0.tar.bz2
+          cd busybox-1.38.0
           make defconfig
           sed -i 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
           sed -i 's/^CONFIG_TC=y/# CONFIG_TC is not set/' .config
