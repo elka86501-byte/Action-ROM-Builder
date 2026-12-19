@@ -1,4 +1,4 @@
-  name: Сборка Quantum Cat Telecom OS (ARM64, Android-стиль)
+name: Сборка Quantum Cat Telecom OS (ARM64, Android-стиль)
 
 on:
   workflow_dispatch:
@@ -97,7 +97,6 @@ jobs:
               }
           }
 
-          /* ---- шрифт 5x7 ---- */
           static const uint8_t G_A[7]={0x0E,0x11,0x11,0x1F,0x11,0x11,0x11};
           static const uint8_t G_B[7]={0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E};
           static const uint8_t G_C[7]={0x0E,0x11,0x10,0x10,0x10,0x11,0x0E};
@@ -163,7 +162,6 @@ jobs:
               draw_text(s, cx - text_w(s,sc)/2, y, sc, c);
           }
 
-          /* ---- иконки ---- */
           enum {I_CAT,I_GEAR,I_PLAY,I_MAIL,I_CAM,I_PHONE,I_MUSIC,I_GLOBE};
           static void icon_body(int kind,int x,int y){
               int cx=x+42, cy=y+42;
@@ -234,7 +232,6 @@ jobs:
               icon_body(kind,x,y);
           }
 
-          /* ---- экраны ---- */
           enum {V_HOME,V_SETTINGS,V_CLOCK,V_APP};
           static int view=V_HOME, sel=0, app_kind=0;
 
@@ -248,7 +245,6 @@ jobs:
           }
           static void status_bar(void){
               fill(0,0,W,36,rgb(8,8,16));
-              /* логотип-кот */
               fill(24,8,6,6,rgb(255,170,60)); fill(34,8,6,6,rgb(255,170,60));
               fill(20,12,26,14,rgb(255,170,60));
               fill(25,16,4,4,rgb(20,20,30)); fill(37,16,4,4,rgb(20,20,30));
@@ -490,16 +486,13 @@ def shot(name):
 
 q("qmp_capabilities")
 
-# 1. Главный экран
 shot("screen-home.ppm")
 
-# 2. Стрелка вниз -> Enter: открываем Settings
 key("down")
 key("ret")
 time.sleep(2.0)
 shot("screen-settings.ppm")
 
-# 3. Esc -> домой, к иконке MUSIC (часы): ещё 5 вниз + Enter
 key("esc")
 for _ in range(5):
     key("down")
