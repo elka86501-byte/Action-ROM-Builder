@@ -1,4 +1,4 @@
-name: Сборка Quantum Cat Telecom OS (ARM64, Android-стиль)
+  name: Сборка Quantum Cat Telecom OS (ARM64, Android-стиль)
 
 on:
   workflow_dispatch:
