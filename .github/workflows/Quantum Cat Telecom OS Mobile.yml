@@ -80,6 +80,8 @@ jobs:
           #define H 768
           static uint32_t fb[H][W];
 
+          static void need_redraw(void);
+
           #define rgb(r,g,b) ((((r)&255)<<16)|(((g)&255)<<8)|((b)&255))
           static void px(int x,int y,uint32_t c){ if(x>=0&&y>=0&&x<W&&y<H) fb[y][x]=c; }
           static void fill(int x,int y,int w,int h,uint32_t c){
@@ -167,6 +169,7 @@ jobs:
           static const uint8_t G_CO[7]={0x00,0x04,0x00,0x00,0x00,0x04,0x00};
           static const uint8_t G_DT[7]={0x00,0x00,0x00,0x00,0x00,0x00,0x04};
 
+          /* кириллица */
           static const uint8_t G_cA[7]={0x0E,0x11,0x11,0x1F,0x11,0x11,0x11};
           static const uint8_t G_cB[7]={0x1F,0x10,0x10,0x1E,0x11,0x11,0x1E};
           static const uint8_t G_cE[7]={0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F};
@@ -257,7 +260,8 @@ jobs:
                   break; }
               case I_PLAY: tri(x+30,cy,28,w); break;
               case I_MAIL: {
-                  roundrect(x+10,y+24,64,42,8,rgb(230,230,255));
+                  uint32_t k=rgb(230,230,255);
+                  roundrect(x+10,y+24,64,42,8,k);
                   for(int i=0;i<=30;i++){
                       px(x+12+i,y+26+i*18/30,rgb(90,60,160));
                       px(x+12+i,y+27+i*18/30,rgb(90,60,160));
@@ -553,6 +557,7 @@ jobs:
                   }
           }
           static void render_files(void){
+              char v[128];
               fill(0,0,W,H,rgb(14,16,30));
               status_bar();
               fill(0,36,W,64,rgb(28,32,58));
@@ -666,7 +671,7 @@ jobs:
               render_error();
               if(fbfd>=0){
                   lseek(fbfd,0,SEEK_SET);
-                  write(fbfd,fb,sizeof(fb));
+                  (void)!write(fbfd,fb,sizeof(fb));
               }
               for(;;) pause();
           }
@@ -676,7 +681,6 @@ jobs:
               signal(SIGFPE,  on_crash);
               signal(SIGILL,  on_crash);
           }
-          static void need_redraw(void);
 
           int main(void){
               signal(SIGCHLD,SIG_IGN);
