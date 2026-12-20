@@ -66,8 +66,11 @@ jobs:
           #include <string.h>
           #include <time.h>
           #include <signal.h>
+          #include <dirent.h>
           #include <sys/select.h>
+          #include <sys/stat.h>
           #include <sys/statvfs.h>
+          #include <sys/wait.h>
           #include <ifaddrs.h>
           #include <netinet/in.h>
           #include <arpa/inet.h>
@@ -121,6 +124,12 @@ jobs:
                   if((a>=0&&b>=0&&cc>=0)||(a<=0&&b<=0&&cc<=0)) px(X,Y,c);
               }
           }
+          static void bar(int x,int y,int w,int h,double frac,uint32_t c){
+              fill(x,y,w,h,rgb(40,46,80));
+              int fw=(int)(w*frac);
+              if(fw<0)fw=0; if(fw>w)fw=w;
+              if(fw>0) fill(x,y,fw,h,c);
+          }
 
           /* ---- шрифт 5x7 ---- */
           static const uint8_t G_A[7]={0x0E,0x11,0x11,0x1F,0x11,0x11,0x11};
@@ -158,7 +167,6 @@ jobs:
           static const uint8_t G_CO[7]={0x00,0x04,0x00,0x00,0x00,0x04,0x00};
           static const uint8_t G_DT[7]={0x00,0x00,0x00,0x00,0x00,0x00,0x04};
 
-          /* кириллица */
           static const uint8_t G_cA[7]={0x0E,0x11,0x11,0x1F,0x11,0x11,0x11};
           static const uint8_t G_cB[7]={0x1F,0x10,0x10,0x1E,0x11,0x11,0x1E};
           static const uint8_t G_cE[7]={0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F};
@@ -186,7 +194,7 @@ jobs:
                   case '2':return G_2; case '3':return G_3; case '4':return G_4;
                   case '5':return G_5; case '6':return G_6; case '7':return G_7;
                   case '8':return G_8; case '9':return G_9; case ':':return G_CO;
-                  case '.':return G_DT; default: return 0;
+                  case '.':return G_DT; case '%':return G_P; default: return 0;
               }
           }
           static void draw_char(char ch,int x,int y,int s,uint32_t c){
@@ -218,7 +226,7 @@ jobs:
           }
 
           /* ---- иконки ---- */
-          enum {I_CAT,I_GEAR,I_PLAY,I_MAIL,I_CAM,I_PHONE,I_MUSIC,I_GLOBE};
+          enum {I_CAT,I_GEAR,I_FILES,I_PLAY,I_MAIL,I_CAM,I_PHONE,I_MUSIC,I_GLOBE};
           static void icon_body(int kind,int x,int y){
               int cx=x+42, cy=y+42;
               uint32_t w=rgb(255,255,255), d=rgb(30,40,55);
@@ -241,10 +249,15 @@ jobs:
                   fill(cx-34,cy-7,14,14,b); fill(cx+20,cy-7,14,14,b);
                   circle(cx,cy,10,rgb(25,45,90));
                   break; }
+              case I_FILES: {
+                  uint32_t yl=rgb(255,200,60);
+                  fill(x+14,y+22,24,8,yl);
+                  fill(x+14,y+28,56,32,yl);
+                  fill(x+18,y+34,48,22,rgb(255,232,150));
+                  break; }
               case I_PLAY: tri(x+30,cy,28,w); break;
               case I_MAIL: {
-                  uint32_t k=rgb(230,230,255);
-                  roundrect(x+10,y+24,64,42,8,k);
+                  roundrect(x+10,y+24,64,42,8,rgb(230,230,255));
                   for(int i=0;i<=30;i++){
                       px(x+12+i,y+26+i*18/30,rgb(90,60,160));
                       px(x+12+i,y+27+i*18/30,rgb(90,60,160));
@@ -279,18 +292,79 @@ jobs:
                   break; }
               }
           }
-          static const uint32_t app_col[8]={
-              rgb(255,150,40),rgb(90,140,240),rgb(40,190,90),rgb(120,70,200),
-              rgb(0,170,190),rgb(210,60,90),rgb(220,80,150),rgb(90,160,255)};
-          static const char *app_name[8]={"CAT","GEAR","GAMES","MAIL","CAMERA","PHONE","MUSIC","GLOBE"};
+          static const uint32_t app_col[9]={
+              rgb(255,150,40),rgb(90,140,240),rgb(255,190,60),rgb(40,190,90),
+              rgb(120,70,200),rgb(0,170,190),rgb(210,60,90),rgb(220,80,150),rgb(90,160,255)};
+          static const char *app_name[9]={"CAT","GEAR","FILES","GAMES","MAIL","CAMERA","PHONE","MUSIC","GLOBE"};
           static void app(int kind,int x,int y){
               roundrect(x,y,84,84,24,app_col[kind]);
               icon_body(kind,x,y);
           }
 
           /* ---- экраны ---- */
-          enum {V_HOME,V_SETTINGS,V_CLOCK,V_APP,V_ERROR};
+          enum {V_HOME,V_SETTINGS,V_CLOCK,V_FILES,V_APP,V_ERROR};
           static int view=V_HOME, sel=0, app_kind=0;
+          static int spage=0, asel=0;
+
+          /* ---- приложения: системные и установленные ---- */
+          typedef struct {
+              char name[32];
+              char ver[16];
+              char perms[4][8];
+              int nperm;
+          } AppInfo;
+          static AppInfo installed[12];
+          static int ninstalled=0;
+
+          static int load_installed(AppInfo *out,int max){
+              int n=0;
+              DIR *d=opendir("/opt/apps");
+              if(!d) return 0;
+              struct dirent *e;
+              while((e=readdir(d))&&n<max){
+                  if(e->d_name[0]=='.') continue;
+                  AppInfo a; memset(&a,0,sizeof a);
+                  snprintf(a.name,32,"%s",e->d_name);
+                  snprintf(a.ver,16,"?");
+                  char p[128];
+                  snprintf(p,128,"/opt/apps/%s/manifest",e->d_name);
+                  FILE *f=fopen(p,"r");
+                  if(f){
+                      char line[128];
+                      while(fgets(line,128,f)){
+                          line[strcspn(line,"\r\n")]=0;
+                          if(!strncmp(line,"VERSION=",8)) snprintf(a.ver,16,"%s",line+8);
+                          else if(!strncmp(line,"PERM=",5)&&a.nperm<4)
+                              snprintf(a.perms[a.nperm++],8,"%s",line+5);
+                      }
+                      fclose(f);
+                  }
+                  out[n++]=a;
+              }
+              closedir(d);
+              return n;
+          }
+          static void refresh_installed(void){ ninstalled=load_installed(installed,12); }
+          static void launch_installed(int idx){
+              char p[160];
+              snprintf(p,160,"/opt/apps/%s/app",installed[idx].name);
+              pid_t pid=fork();
+              if(pid==0){ execl(p,installed[idx].name,(char*)0); _exit(1); }
+              if(pid>0){ int st; waitpid(pid,&st,0); }
+              need_redraw();
+          }
+          static const char *perm_of_system(int i){
+              switch(i){
+                  case 1: return "SYSTEM";
+                  case 2: return "FS";
+                  case 4: return "NET";
+                  case 5: return "CAM";
+                  case 6: return "AUDIO";
+                  case 7: return "AUDIO";
+                  case 8: return "NET";
+                  default: return "NONE";
+              }
+          }
 
           static void wallpaper(void){
               for(int y=0;y<H;y++)
@@ -317,102 +391,205 @@ jobs:
           static void render_home(void){
               wallpaper();
               status_bar();
-              int xs[4]={254,398,542,686};
-              for(int i=0;i<8;i++){
-                  int gx=xs[i%4], gy=200+(i/4)*160;
+              int xs[3]={262,470,678};
+              for(int i=0;i<9;i++){
+                  int gx=xs[i%3], gy=170+(i/3)*150;
                   if(i==sel) roundrect(gx-6,gy-6,96,96,28,rgb(255,255,255));
                   app(i,gx,gy);
                   draw_text_c(app_name[i], gx+42, gy+92, 2, rgb(210,215,240));
               }
               roundrect(230,598,564,120,28,rgb(24,28,54));
-              app(I_PHONE,xs[0]+30,614);
-              app(I_MAIL, xs[1]+30,614);
-              app(I_CAM,  xs[2]+30,614);
-              app(I_GEAR, xs[3]+30,614);
+              app(I_PHONE,284,614);
+              app(I_MAIL, 428,614);
+              app(I_CAM,  572,614);
+              app(I_GEAR, 716,614);
           }
-          /* НАСТРОЙКИ: все строки — настоящие данные из живой системы */
+          /* ---- НАСТРОЙКИ: 4 раздела с переключением стрелками ---- */
           static void render_settings(void){
               fill(0,0,W,H,rgb(16,18,28));
               status_bar();
               fill(0,36,W,64,rgb(30,34,60));
               tri_left(60,68,14,rgb(255,255,255));
               draw_text("SETTINGS",100,56,2,rgb(255,255,255));
-
-              time_t now=time(NULL);
-              struct tm *tm=localtime(&now);
+              static const char *tabs[4]={"INFO","MEMORY","APPS","PERMS"};
+              for(int i=0;i<4;i++)
+                  draw_text(tabs[i],80+i*190,112,2,
+                      i==spage?rgb(120,170,255):rgb(90,96,130));
+              fill(0,136,W,2,rgb(40,46,80));
               char v[128];
-
-              snprintf(v,sizeof(v),"%02d:%02d:%02d UTC",tm->tm_hour,tm->tm_min,tm->tm_sec);
-              draw_text("TIME",80,140,2,rgb(150,158,190));
-              draw_text(v,W-80-text_w(v,2),140,2,rgb(255,255,255));
-
-              double up=0;
-              FILE *f=fopen("/proc/uptime","r");
-              if(f){ if(fscanf(f,"%lf",&up)<1) up=0; fclose(f); }
-              snprintf(v,sizeof(v),"%d:%02d:%02d",(int)up/3600,((int)up/60)%60,(int)up%60);
-              draw_text("UPTIME",80,200,2,rgb(150,158,190));
-              draw_text(v,W-80-text_w(v,2),200,2,rgb(255,255,255));
-
-              long mtot=0,mavail=0;
-              f=fopen("/proc/meminfo","r");
-              if(f){
-                  char line[128];
-                  while(fgets(line,sizeof(line),f)){
-                      if(!strncmp(line,"MemTotal:",9)) sscanf(line+9,"%ld",&mtot);
-                      if(!strncmp(line,"MemAvailable:",13)) sscanf(line+13,"%ld",&mavail);
+              if(spage==0){
+                  time_t now=time(NULL);
+                  struct tm *tm=localtime(&now);
+                  snprintf(v,sizeof(v),"%02d:%02d:%02d UTC",tm->tm_hour,tm->tm_min,tm->tm_sec);
+                  draw_text("TIME",80,156,2,rgb(150,158,190));
+                  draw_text(v,W-80-text_w(v,2),156,2,rgb(255,255,255));
+                  double up=0;
+                  FILE *f=fopen("/proc/uptime","r");
+                  if(f){ if(fscanf(f,"%lf",&up)<1) up=0; fclose(f); }
+                  snprintf(v,sizeof(v),"%d:%02d:%02d",(int)up/3600,((int)up/60)%60,(int)up%60);
+                  draw_text("UPTIME",80,194,2,rgb(150,158,190));
+                  draw_text(v,W-80-text_w(v,2),194,2,rgb(255,255,255));
+                  snprintf(v,sizeof(v),"NO LINK");
+                  struct ifaddrs *ifa=0;
+                  if(getifaddrs(&ifa)==0){
+                      for(struct ifaddrs *p=ifa;p;p=p->ifa_next){
+                          if(p->ifa_addr && p->ifa_addr->sa_family==AF_INET &&
+                             p->ifa_name && !strncmp(p->ifa_name,"eth0",4)){
+                              struct sockaddr_in *a=(struct sockaddr_in*)p->ifa_addr;
+                              snprintf(v,sizeof(v),"%s",inet_ntoa(a->sin_addr));
+                              break;
+                          }
+                      }
+                      freeifaddrs(ifa);
                   }
-                  fclose(f);
+                  draw_text("NETWORK",80,232,2,rgb(150,158,190));
+                  draw_text(v,W-80-text_w(v,2),232,2,rgb(255,255,255));
+                  char hn[64]={0};
+                  gethostname(hn,sizeof(hn));
+                  if(!hn[0]) snprintf(hn,sizeof(hn),"UNKNOWN");
+                  draw_text("HOSTNAME",80,270,2,rgb(150,158,190));
+                  draw_text(hn,W-80-text_w(hn,2),270,2,rgb(255,255,255));
+                  v[0]=0;
+                  f=fopen("/proc/sys/kernel/osrelease","r");
+                  if(f){ if(!fgets(v,sizeof(v),f)) v[0]=0; fclose(f);
+                         v[strcspn(v,"\n")]=0; }
+                  if(!v[0]) snprintf(v,sizeof(v),"UNKNOWN");
+                  draw_text("KERNEL",80,308,2,rgb(150,158,190));
+                  draw_text(v,W-80-text_w(v,2),308,2,rgb(255,255,255));
               }
-              snprintf(v,sizeof(v),"%ldM OF %ldM",mavail/1024,mtot/1024);
-              draw_text("MEMORY",80,260,2,rgb(150,158,190));
-              draw_text(v,W-80-text_w(v,2),260,2,rgb(255,255,255));
-
-              /* реальный IP с eth0 (DHCP) */
-              snprintf(v,sizeof(v),"NO LINK");
-              struct ifaddrs *ifa=0;
-              if(getifaddrs(&ifa)==0){
-                  for(struct ifaddrs *p=ifa;p;p=p->ifa_next){
-                      if(p->ifa_addr && p->ifa_addr->sa_family==AF_INET &&
-                         p->ifa_name && !strncmp(p->ifa_name,"eth0",4)){
-                          struct sockaddr_in *a=(struct sockaddr_in*)p->ifa_addr;
-                          snprintf(v,sizeof(v),"%s",inet_ntoa(a->sin_addr));
-                          break;
+              else if(spage==1){
+                  long mtot=0,mfree=0,mbu=0,mca=0;
+                  FILE *f=fopen("/proc/meminfo","r");
+                  if(f){
+                      char line[128];
+                      while(fgets(line,128,f)){
+                          if(!strncmp(line,"MemTotal:",9)) sscanf(line+9,"%ld",&mtot);
+                          if(!strncmp(line,"MemFree:",8)) sscanf(line+8,"%ld",&mfree);
+                          if(!strncmp(line,"Buffers:",8)) sscanf(line+8,"%ld",&mbu);
+                          if(!strncmp(line,"Cached:",7)) sscanf(line+7,"%ld",&mca);
+                      }
+                      fclose(f);
+                  }
+                  long used=mtot-mfree-mbu-mca; if(used<0)used=0;
+                  draw_text("RAM",80,170,2,rgb(150,158,190));
+                  bar(80,196,560,18, mtot?(double)used/mtot:0, rgb(90,140,240));
+                  snprintf(v,sizeof(v),"%ldM OF %ldM",used/1024,mtot/1024);
+                  draw_text(v,680,196,2,rgb(255,255,255));
+                  struct statvfs st;
+                  unsigned long usedm=0,totm=0;
+                  if(statvfs("/",&st)==0&&st.f_blocks){
+                      totm=(unsigned long)(st.f_blocks/1024)*(unsigned long)(st.f_frsize/1024);
+                      usedm=totm-(unsigned long)(st.f_bavail/1024)*(unsigned long)(st.f_frsize/1024);
+                  }
+                  draw_text("DISK",80,250,2,rgb(150,158,190));
+                  bar(80,276,560,18, totm?(double)usedm/totm:0, rgb(40,190,90));
+                  snprintf(v,sizeof(v),"%luM OF %luM",usedm/1024,totm/1024);
+                  draw_text(v,680,276,2,rgb(255,255,255));
+                  snprintf(v,sizeof(v),"FREE RAM %ldM",mfree/1024);
+                  draw_text(v,80,330,2,rgb(150,158,190));
+              }
+              else if(spage==2){
+                  refresh_installed();
+                  int total=9+ninstalled;
+                  if(asel>=total) asel=total-1;
+                  int base=(asel/12)*12;
+                  for(int i=base;i<total&&i<base+12;i++){
+                      int y=156+(i-base)*40;
+                      if(i==asel) roundrect(50,y-4,W-100,34,8,rgb(40,50,90));
+                      if(i<9){
+                          draw_text(app_name[i],70,y,2,rgb(255,255,255));
+                          draw_text("1.0",430,y,2,rgb(150,158,190));
+                          draw_text("SYSTEM",760,y,2,rgb(120,170,255));
+                      } else {
+                          AppInfo *a=&installed[i-9];
+                          draw_text(a->name,70,y,2,rgb(120,255,170));
+                          draw_text(a->ver,430,y,2,rgb(150,158,190));
+                          draw_text("INSTALLED",760,y,2,rgb(120,255,170));
                       }
                   }
-                  freeifaddrs(ifa);
+                  draw_text_c("ENTER RUNS INSTALLED APP",512,620,2,rgb(90,96,130));
               }
-              draw_text("NETWORK",80,320,2,rgb(150,158,190));
-              draw_text(v,W-80-text_w(v,2),320,2,rgb(255,255,255));
-
-              /* имя хоста из ядра */
-              char hn[64]={0};
-              gethostname(hn,sizeof(hn));
-              if(!hn[0]) snprintf(hn,sizeof(hn),"UNKNOWN");
-              draw_text("HOSTNAME",80,380,2,rgb(150,158,190));
-              draw_text(hn,W-80-text_w(hn,2),380,2,rgb(255,255,255));
-
-              /* реальное место на постоянном диске */
+              else {
+                  refresh_installed();
+                  int total=9+ninstalled;
+                  for(int i=0;i<total&&i<15;i++){
+                      int y=156+i*36;
+                      const char *p;
+                      char pb[64];
+                      if(i<9) p=perm_of_system(i);
+                      else {
+                          AppInfo *a=&installed[i-9];
+                          int off=0;
+                          for(int k=0;k<a->nperm;k++)
+                              off+=snprintf(pb+off,sizeof(pb)-off,"%s%s",k?",":"",a->perms[k]);
+                          p=(a->nperm)?pb:"NONE";
+                      }
+                      snprintf(v,sizeof(v),"%s", i<9?app_name[i]:installed[i-9].name);
+                      draw_text(v,70,y,2,rgb(255,255,255));
+                      draw_text(p,430,y,2,rgb(120,170,255));
+                  }
+                  draw_text_c("RECORDED PERMISSIONS OF APPS",512,620,2,rgb(90,96,130));
+              }
+              fill(0,660,W,2,rgb(40,46,80));
+              draw_text_c("QUANTUM CAT OS 1.0",512,684,2,rgb(110,120,160));
+          }
+          /* ---- ФАЙЛЫ: навигация, создание папок, память диска ---- */
+          static char cwd[256]="/home/cat";
+          static char ents[14][64];
+          static int nents=0, esel=0, mkcount=0;
+          static void load_dir(void){
+              nents=0; esel=0;
+              DIR *d=opendir(cwd);
+              if(!d) return;
+              struct dirent *e;
+              while((e=readdir(d))&&nents<14){
+                  if(e->d_name[0]=='.') continue;
+                  snprintf(ents[nents],64,"%s",e->d_name); nents++;
+              }
+              closedir(d);
+              for(int i=0;i<nents;i++)for(int j=i+1;j<nents;j++)
+                  if(strcmp(ents[i],ents[j])>0){
+                      char t[64]; strcpy(t,ents[i]); strcpy(ents[i],ents[j]); strcpy(ents[j],t);
+                  }
+          }
+          static void render_files(void){
+              fill(0,0,W,H,rgb(14,16,30));
+              status_bar();
+              fill(0,36,W,64,rgb(28,32,58));
+              tri_left(60,68,14,rgb(255,255,255));
+              draw_text("FILES",100,56,2,rgb(255,255,255));
+              draw_text(cwd,60,118,2,rgb(150,158,190));
               struct statvfs st;
               unsigned long usedm=0,totm=0;
-              if(statvfs("/",&st)==0 && st.f_blocks){
+              if(statvfs("/",&st)==0&&st.f_blocks){
                   totm=(unsigned long)(st.f_blocks/1024)*(unsigned long)(st.f_frsize/1024);
                   usedm=totm-(unsigned long)(st.f_bavail/1024)*(unsigned long)(st.f_frsize/1024);
               }
-              snprintf(v,sizeof(v),"%luM OF %luM",usedm/1024,totm/1024);
-              draw_text("DISK",80,440,2,rgb(150,158,190));
-              draw_text(v,W-80-text_w(v,2),440,2,rgb(255,255,255));
-
-              v[0]=0;
-              f=fopen("/proc/sys/kernel/osrelease","r");
-              if(f){ if(!fgets(v,sizeof(v),f)) v[0]=0; fclose(f);
-                     v[strcspn(v,"\n")]=0; }
-              if(!v[0]) snprintf(v,sizeof(v),"UNKNOWN");
-              draw_text("KERNEL",80,500,2,rgb(150,158,190));
-              draw_text(v,W-80-text_w(v,2),500,2,rgb(255,255,255));
-
-              fill(0,560,W,2,rgb(40,46,80));
-              snprintf(v,sizeof(v),"QUANTUM CAT OS 1.0");
-              draw_text_c(v,512,600,2,rgb(110,120,160));
+              if(totm){
+                  int pct=(int)(usedm*100/totm);
+                  fill(60,150,600,14,rgb(40,46,80));
+                  fill(60,150,(int)(600*usedm/totm),14,rgb(40,190,90));
+                  snprintf(v,sizeof(v),"DISK %luM/%luM %d%%",usedm/1024,totm/1024,pct);
+                  draw_text(v,680,148,2,rgb(150,158,190));
+              }
+              if(!nents){
+                  draw_text_c("EMPTY FOLDER - PRESS N TO CREATE",512,320,2,rgb(120,130,170));
+              } else {
+                  int base=esel<10?0:esel-9;
+                  for(int i=base;i<nents&&i<base+10;i++){
+                      int y=190+(i-base)*44;
+                      if(i==esel) roundrect(50,y-6,W-100,40,10,rgb(40,50,90));
+                      char p[320];
+                      snprintf(p,320,"%s/%s",cwd,ents[i]);
+                      struct stat sb;
+                      int isdir=(stat(p,&sb)==0&&S_ISDIR(sb.st_mode));
+                      if(isdir){ fill(66,y-2,24,8,rgb(255,200,60)); fill(66,y+4,22,12,rgb(255,200,60)); }
+                      else { fill(68,y-2,16,18,rgb(200,210,240)); }
+                      draw_text(ents[i],100,y,2,i==esel?rgb(255,255,255):rgb(190,196,225));
+                  }
+              }
+              fill(0,650,W,2,rgb(40,46,80));
+              draw_text_c("N=NEW FOLDER  ENTER=OPEN  ESC=BACK",512,668,2,rgb(110,120,160));
           }
           static void render_clock(void){
               fill(0,0,W,H,rgb(10,12,24));
@@ -426,7 +603,6 @@ jobs:
               draw_text_c(v,512,420,3,rgb(160,168,210));
               draw_text_c("UTC",512,490,2,rgb(110,120,160));
           }
-          /* экран аварии — только при настоящем сбое */
           static void render_error(void){
               uint32_t bg=rgb(0,255,255), k=rgb(0,0,0);
               fill(0,0,W,H,bg);
@@ -473,18 +649,17 @@ jobs:
                   case V_HOME: render_home(); break;
                   case V_SETTINGS: render_settings(); break;
                   case V_CLOCK: render_clock(); break;
+                  case V_FILES: render_files(); break;
                   case V_ERROR: render_error(); break;
                   default: render_app_screen(); break;
               }
           }
-
           static void open_app(int i){
-              if(i==1) view=V_SETTINGS;
-              else if(i==6) view=V_CLOCK;
+              if(i==1){ view=V_SETTINGS; spage=0; }
+              else if(i==2){ view=V_FILES; load_dir(); }
               else { view=V_APP; app_kind=i; }
           }
 
-          /* ---- настоящий обработчик аварий ---- */
           static int fbfd=-1;
           static void on_crash(int sig){
               (void)sig;
@@ -501,8 +676,10 @@ jobs:
               signal(SIGFPE,  on_crash);
               signal(SIGILL,  on_crash);
           }
+          static void need_redraw(void);
 
           int main(void){
+              signal(SIGCHLD,SIG_IGN);
               int fds[4], nfd=0;
               for(int i=0;i<4;i++){
                   char p[64];
@@ -542,11 +719,49 @@ jobs:
                               need=1;
                               if(view==V_HOME){
                                   switch(ev.code){
-                                      case KEY_RIGHT: sel=(sel+1)%8; break;
-                                      case KEY_LEFT:  sel=(sel+7)%8; break;
-                                      case KEY_DOWN:  sel=(sel+4)%8; break;
-                                      case KEY_UP:    sel=(sel+4)%8; break;
+                                      case KEY_RIGHT: sel=(sel+1)%9; break;
+                                      case KEY_LEFT:  sel=(sel+8)%9; break;
+                                      case KEY_DOWN:  sel=(sel+3)%9; break;
+                                      case KEY_UP:    sel=(sel+6)%9; break;
                                       case KEY_ENTER: open_app(sel); break;
+                                  }
+                              } else if(view==V_SETTINGS){
+                                  switch(ev.code){
+                                      case KEY_RIGHT: spage=(spage+1)%4; break;
+                                      case KEY_LEFT:  spage=(spage+3)%4; break;
+                                      case KEY_DOWN:  if(spage==2){ int t=9+ninstalled; if(t) asel=(asel+1)%t; } break;
+                                      case KEY_UP:    if(spage==2){ int t=9+ninstalled; if(t) asel=(asel+t-1)%t; } break;
+                                      case KEY_ENTER: if(spage==2&&asel>=9&&asel<9+ninstalled) launch_installed(asel-9); break;
+                                      case KEY_ESC: case KEY_BACK: view=V_HOME; break;
+                                  }
+                              } else if(view==V_FILES){
+                                  switch(ev.code){
+                                      case KEY_UP:    if(nents) esel=(esel+nents-1)%nents; break;
+                                      case KEY_DOWN:  if(nents) esel=(esel+1)%nents; break;
+                                      case KEY_N: {
+                                          char p[300];
+                                          snprintf(p,300,"%s/new_folder_%d",cwd,++mkcount);
+                                          mkdir(p,0755);
+                                          load_dir();
+                                          break; }
+                                      case KEY_ENTER: {
+                                          if(!nents) break;
+                                          char p[300];
+                                          snprintf(p,300,"%s/%s",cwd,ents[esel]);
+                                          struct stat sb;
+                                          if(stat(p,&sb)==0&&S_ISDIR(sb.st_mode)){
+                                              snprintf(cwd,256,"%s",p);
+                                              load_dir();
+                                          }
+                                          break; }
+                                      case KEY_ESC: case KEY_BACK: {
+                                          if(strcmp(cwd,"/home/cat")!=0){
+                                              char *sl=strrchr(cwd,'/');
+                                              if(sl&&sl!=cwd){ *sl=0; }
+                                              else snprintf(cwd,256,"/");
+                                              load_dir();
+                                          } else view=V_HOME;
+                                          break; }
                                   }
                               } else if(ev.code==KEY_ESC||ev.code==KEY_BACK||ev.code==KEY_ENTER){
                                   view=V_HOME;
@@ -557,13 +772,152 @@ jobs:
               }
               return 0;
           }
+          static void need_redraw(void){ }
           EOF
           aarch64-linux-gnu-gcc -static -O2 -o rootfs/bin/qcatgui qcatgui.c -lm
+
+      - name: Установщик пакетов qpkg и демо-приложение
+        run: |
+          cat > qpkg <<'EOF'
+          #!/bin/sh
+          # qpkg - установщик пакетов .qcat (tar.gz: manifest + app)
+          case "$1" in
+            install)
+              f="$2"
+              [ -f "$f" ] || { echo "файл не найден: $f"; exit 1; }
+              tmp=/tmp/qpkg.$$
+              mkdir -p "$tmp"
+              tar -xzf "$f" -C "$tmp" || { echo "битый пакет"; rm -rf "$tmp"; exit 1; }
+              [ -f "$tmp/manifest" ] || { echo "нет manifest"; rm -rf "$tmp"; exit 1; }
+              name=$(sed -n 's/^NAME=//p' "$tmp/manifest")
+              [ -n "$name" ] || { echo "нет NAME в manifest"; rm -rf "$tmp"; exit 1; }
+              mkdir -p /opt/apps/"$name"
+              cp "$tmp/manifest" /opt/apps/"$name"/manifest
+              if [ -f "$tmp/app" ]; then
+                chmod +x "$tmp/app"
+                cp "$tmp/app" /opt/apps/"$name"/app
+              fi
+              echo "установлено: $name"
+              rm -rf "$tmp";;
+            remove)
+              rm -rf /opt/apps/"$2"
+              echo "удалено: $2";;
+            list)
+              echo "Системные приложения встроены в launcher:"
+              for m in /opt/apps/*/manifest; do
+                [ -f "$m" ] || continue
+                n=$(sed -n 's/^NAME=//p' "$m")
+                v=$(sed -n 's/^VERSION=//p' "$m")
+                echo "  $n $v (установленное)"
+              done;;
+            *)
+              echo "использование: qpkg install файл.qcat | remove имя | list";;
+          esac
+          EOF
+          mkdir -p rootfs/opt/apps rootfs/usr/bin rootfs/root
+          install -m 755 qpkg rootfs/usr/bin/qpkg
+
+          # демо-приложение для установки как .qcat-пакет
+          cat > demo_app.c <<'EOF'
+          #include <stdio.h>
+          #include <stdint.h>
+          #include <string.h>
+          #include <time.h>
+          #include <fcntl.h>
+          #include <unistd.h>
+          #include <sys/select.h>
+          #include <linux/input.h>
+          #define W 1024
+          #define H 768
+          static uint32_t fb[H][W];
+          #define rgb(r,g,b) ((((r)&255)<<16)|(((g)&255)<<8)|((b)&255))
+          static void fill(int x,int y,int w,int h,uint32_t c){
+              for(int j=0;j<h;j++)for(int i=0;i<w;i++){
+                  int X=x+i,Y=y+j;
+                  if(X>=0&&Y>=0&&X<W&&Y<H) fb[Y][X]=c;
+              }
+          }
+          static const uint8_t F_D[7]={0x1E,0x11,0x11,0x11,0x11,0x11,0x1E};
+          static const uint8_t F_E[7]={0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F};
+          static const uint8_t F_M[7]={0x11,0x1B,0x15,0x15,0x11,0x11,0x11};
+          static const uint8_t F_O[7]={0x0E,0x11,0x11,0x11,0x11,0x11,0x0E};
+          static const uint8_t F_A[7]={0x0E,0x11,0x11,0x1F,0x11,0x11,0x11};
+          static const uint8_t F_P[7]={0x1E,0x11,0x11,0x1E,0x10,0x10,0x10};
+          static const uint8_t F_F[7]={0x1F,0x10,0x10,0x1E,0x10,0x10,0x10};
+          static const uint8_t F_R[7]={0x1E,0x11,0x11,0x1E,0x14,0x12,0x11};
+          static const uint8_t F_Q[7]={0x0E,0x11,0x11,0x11,0x15,0x0E,0x01};
+          static const uint8_t F_C[7]={0x0E,0x11,0x10,0x10,0x10,0x11,0x0E};
+          static const uint8_t F_T[7]={0x1F,0x04,0x04,0x04,0x04,0x04,0x04};
+          static const uint8_t F_S[7]={0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E};
+          static const uint8_t F_X[7]={0x11,0x11,0x0A,0x04,0x0A,0x11,0x11};
+          static const uint8_t F_I[7]={0x0E,0x04,0x04,0x04,0x04,0x04,0x0E};
+          static void text(const char*s,int x,int y,int sc,uint32_t c){
+              for(int i=0;s[i];i++){
+                  const uint8_t *g=0;
+                  switch(s[i]){
+                      case 'D':g=F_D;break; case 'E':g=F_E;break;
+                      case 'M':g=F_M;break; case 'O':g=F_O;break;
+                      case 'A':g=F_A;break; case 'P':g=F_P;break;
+                      case 'F':g=F_F;break; case 'R':g=F_R;break;
+                      case 'Q':g=F_Q;break; case 'C':g=F_C;break;
+                      case 'T':g=F_T;break; case 'S':g=F_S;break;
+                      case 'X':g=F_X;break; case 'I':g=F_I;break;
+                  }
+                  if(!g) continue;
+                  for(int r=0;r<7;r++)for(int b=0;b<5;b++)
+                      if(g[r]&(1<<(4-b))) fill(x+i*6*sc+b*sc,y+r*sc,sc,sc,c);
+              }
+          }
+          int main(void){
+              int fd=open("/dev/fb0",O_RDWR);
+              if(fd<0) return 1;
+              for(int y=0;y<H;y++)for(int x=0;x<W;x++)
+                  fb[y][x]=rgb(30-(y*30/H), 10, 50+(y*40/H));
+              fill(462,180,100,100,rgb(120,70,200));
+              text("DEMO APP",418,320,4,rgb(255,255,255));
+              text("FROM QCAT PACKAGE",361,400,3,rgb(200,210,240));
+              text("PRESS ESC TO EXIT",411,470,2,rgb(150,160,200));
+              lseek(fd,0,SEEK_SET);
+              write(fd,fb,sizeof(fb));
+              int kf=-1;
+              for(int i=0;i<8;i++){
+                  char p[64];
+                  snprintf(p,64,"/dev/input/event%d",i);
+                  int f=open(p,O_RDONLY|O_NONBLOCK);
+                  if(f>=0){ kf=f; break; }
+              }
+              time_t t0=time(NULL);
+              for(;;){
+                  if(kf>=0){
+                      fd_set r; FD_ZERO(&r); FD_SET(kf,&r);
+                      struct timeval tv={0,200000};
+                      if(select(kf+1,&r,NULL,NULL,&tv)>0){
+                          struct input_event ev;
+                          while(read(kf,&ev,sizeof(ev))==(ssize_t)sizeof(ev))
+                              if(ev.type==EV_KEY&&ev.value==1&&
+                                 (ev.code==KEY_ESC||ev.code==KEY_ENTER)) return 0;
+                      }
+                  } else usleep(200000);
+                  if(time(NULL)-t0>20) return 0;
+              }
+          }
+          EOF
+          aarch64-linux-gnu-gcc -static -O2 -o demo_app demo_app.c
+          mkdir -p demo_pkg
+          cat > demo_pkg/manifest <<'EOF'
+          NAME=DEMO
+          VERSION=1.0
+          EXEC=app
+          PERM=NONE
+          EOF
+          cp demo_app demo_pkg/app
+          tar -czf rootfs/root/demo.qcat -C demo_pkg manifest app
+          cp rootfs/root/demo.qcat quantum-cat-demo.qcat
 
       - name: Настройка системы (init, сеть, пользователи)
         run: |
           mkdir -p rootfs/proc rootfs/sys rootfs/dev rootfs/tmp rootfs/root rootfs/home/cat \
-            rootfs/etc/init.d rootfs/var/log rootfs/var/run
+            rootfs/etc/init.d rootfs/var/log rootfs/var/run rootfs/opt/apps
           sudo mknod -m 622 rootfs/dev/console c 5 1
           sudo mknod -m 666 rootfs/dev/null c 1 3
 
@@ -582,12 +936,17 @@ jobs:
           ifconfig lo 127.0.0.1 netmask 255.0.0.0 up 2>/dev/null
           udhcpc -i eth0 -n -q 2>/dev/null &
           mount -t tmpfs tmpfs /tmp 2>/dev/null
+          # установка .qcat-пакетов, положенных в /root перед сборкой
+          for f in /root/*.qcat; do
+            [ -f "$f" ] && qpkg install "$f"
+          done
           clear
           echo "============================================="
           echo "  Quantum Cat Telecom OS 1.0 (ARM64)"
           echo "  Постоянный диск подключён"
           echo "============================================="
           cat /etc/os-release
+          qpkg list
           echo ""
           /bin/qcatgui &
           echo "GUI запущен"
@@ -697,27 +1056,48 @@ jobs:
 
           shot("screen-home.ppm")
 
-          key("down")
-          key("ret")
-          time.sleep(2.0)
-          shot("screen-settings.ppm")
+          # FILES: вправо-вправо-Enter
+          key("right"); key("right"); key("ret")
+          time.sleep(1.5)
+          key("n"); time.sleep(0.6)
+          key("n"); time.sleep(0.6)
+          shot("screen-files.ppm")
 
-          key("esc")
-          for _ in range(5):
-              key("down")
+          # НАСТРОЙКИ
+          key("esc"); key("left"); key("ret")
+          time.sleep(1.5)
+          key("right")   # MEMORY
+          time.sleep(1.0)
+          shot("screen-settings-mem.ppm")
+          key("right")   # APPS
+          time.sleep(1.0)
+          shot("screen-settings-apps.ppm")
+          key("right")   # PERMS
+          time.sleep(1.0)
+          shot("screen-settings-perms.ppm")
+
+          # запуск установленного пакета DEMO из APPS
+          key("left")    # назад на APPS
+          for _ in range(9):
+              key("down")   # 9 системных приложений, дальше — DEMO
           key("ret")
+          time.sleep(2.5)
+          shot("screen-demo.ppm")
+          key("esc")      # DEMO закрывается, launcher перерисовывается
           time.sleep(2.0)
-          shot("screen-clock.ppm")
 
           q("quit")
-          print("Все три скриншота сняты")
+          print("Все скриншоты сняты")
           EOF
 
           python3 qmp_demo.py
 
-          python3 -c "from PIL import Image; Image.open('screen-home.ppm').save('quantum-cat-home.png'); Image.open('screen-settings.ppm').save('quantum-cat-settings.png'); Image.open('screen-clock.ppm').save('quantum-cat-clock.png')"
+          python3 -c "from PIL import Image
+          for n in ['home','files','settings-mem','settings-apps','settings-perms','demo']:
+              Image.open(f'screen-{n}.ppm').save(f'quantum-cat-{n}.png')"
 
-          for f in quantum-cat-home.png quantum-cat-settings.png quantum-cat-clock.png; do
+          for f in quantum-cat-home.png quantum-cat-files.png quantum-cat-settings-mem.png \
+                   quantum-cat-settings-apps.png quantum-cat-settings-perms.png quantum-cat-demo.png; do
             if [ ! -s "$f" ]; then
               echo "Не создан скриншот: $f"
               tail -30 serial.log || true
@@ -735,12 +1115,14 @@ jobs:
             tail -30 serial.log
             exit 1
           fi
+          if ! grep -q "установлено: DEMO" serial.log; then
+            echo "Пакет DEMO не установился при загрузке:"
+            tail -30 serial.log
+            exit 1
+          fi
 
           echo "Скриншоты готовы:"
-          ls -lh quantum-cat-*.png
-
-          echo "=== Что говорила система ==="
-          grep -i -A 5 "quantum" serial.log || tail -20 serial.log
+          ls -lh quantum-cat-*.png quantum-cat-demo.qcat
 
       - name: Сохранение результатов
         uses: actions/upload-artifact@v5
@@ -750,7 +1132,11 @@ jobs:
             linux-6.6/arch/arm64/boot/Image
             quantum-cat-initramfs.gz
             rootfs.ext4
+            quantum-cat-demo.qcat
             quantum-cat-home.png
-            quantum-cat-settings.png
-            quantum-cat-clock.png
+            quantum-cat-files.png
+            quantum-cat-settings-mem.png
+            quantum-cat-settings-apps.png
+            quantum-cat-settings-perms.png
+            quantum-cat-demo.png
             serial.log
