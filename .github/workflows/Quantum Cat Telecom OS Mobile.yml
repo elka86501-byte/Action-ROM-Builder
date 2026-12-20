@@ -62,6 +62,7 @@ jobs:
           #include <math.h>
           #include <fcntl.h>
           #include <unistd.h>
+          #include <stdlib.h>
           #include <stdint.h>
           #include <string.h>
           #include <time.h>
@@ -306,9 +307,9 @@ jobs:
           }
 
           /* ---- экраны ---- */
-          enum {V_HOME,V_SETTINGS,V_CLOCK,V_FILES,V_APP,V_ERROR};
+          enum {V_HOME,V_SETTINGS,V_CLOCK,V_FILES,V_APP,V_ERROR,V_RECOVERY};
           static int view=V_HOME, sel=0, app_kind=0;
-          static int spage=0, asel=0;
+          static int spage=0, asel=0, rsel=0;
 
           /* ---- приложения: системные и установленные ---- */
           typedef struct {
@@ -407,6 +408,36 @@ jobs:
               app(I_MAIL, 428,614);
               app(I_CAM,  572,614);
               app(I_GEAR, 716,614);
+          }
+          /* ---- РЕЖИМ ВОССТАНОВЛЕНИЯ ---- */
+          static const char *rec_opts[5]={
+              "QUIT TO SHELL","REINSTALL PACKAGES","NETWORK SETUP",
+              "CLEAR HOME FOLDER","REBOOT"};
+          static void run_recovery(int i){
+              switch(i){
+                  case 0: exit(0);
+                  case 1: system("for f in /root/*.qcat; do [ -f \"$f\" ] && qpkg install \"$f\"; done 2>/dev/null"); break;
+                  case 2: system("killall udhcpc 2>/dev/null; udhcpc -i eth0 -n -q 2>/dev/null &"); break;
+                  case 3: system("rm -rf /home/cat/* /home/cat/.[!.]* 2>/dev/null"); break;
+                  case 4: system("sync; reboot -f"); break;
+              }
+          }
+          static void render_recovery(void){
+              fill(0,0,W,H,rgb(58,18,18));
+              for(int y=H-90;y<H;y++)
+                  for(int x=0;x<W;x++)
+                      fb[y][x]=rgb(38+(y-(H-90))*30/90, 10, 14);
+              status_bar();
+              draw_text_c("RECOVERY MODE",512,80,4,rgb(255,210,90));
+              draw_text_c("SYSTEM RECOVERY CONSOLE",512,150,2,rgb(235,175,150));
+              fill(0,190,W,2,rgb(120,70,60));
+              for(int i=0;i<5;i++){
+                  int y=236+i*66;
+                  if(i==rsel) roundrect(280,y-14,W-560,54,14,rgb(140,60,55));
+                  draw_text_c(rec_opts[i],512,y+2,3,
+                      i==rsel?rgb(255,255,255):rgb(200,155,145));
+              }
+              draw_text_c("ENTER=RUN  ESC=BACK",512,646,2,rgb(190,140,130));
           }
           /* ---- НАСТРОЙКИ: 4 раздела с переключением стрелками ---- */
           static void render_settings(void){
@@ -656,6 +687,7 @@ jobs:
                   case V_CLOCK: render_clock(); break;
                   case V_FILES: render_files(); break;
                   case V_ERROR: render_error(); break;
+                  case V_RECOVERY: render_recovery(); break;
                   default: render_app_screen(); break;
               }
           }
@@ -684,6 +716,9 @@ jobs:
 
           int main(void){
               signal(SIGCHLD,SIG_IGN);
+              if(access("/tmp/RECOVERY",0)==0){
+                  view=V_RECOVERY; rsel=0;
+              }
               int fds[4], nfd=0;
               for(int i=0;i<4;i++){
                   char p[64];
@@ -727,7 +762,17 @@ jobs:
                                       case KEY_LEFT:  sel=(sel+8)%9; break;
                                       case KEY_DOWN:  sel=(sel+3)%9; break;
                                       case KEY_UP:    sel=(sel+6)%9; break;
+                                      case KEY_R:     view=V_RECOVERY; rsel=0; break;
                                       case KEY_ENTER: open_app(sel); break;
+                                  }
+                              } else if(view==V_RECOVERY){
+                                  switch(ev.code){
+                                      case KEY_UP:   rsel=(rsel+4)%5; break;
+                                      case KEY_DOWN: rsel=(rsel+1)%5; break;
+                                      case KEY_ENTER: run_recovery(rsel); break;
+                                      case KEY_ESC: case KEY_BACK:
+                                          if(access("/tmp/RECOVERY",0)!=0) view=V_HOME;
+                                          break;
                                   }
                               } else if(view==V_SETTINGS){
                                   switch(ev.code){
@@ -779,6 +824,8 @@ jobs:
           static void need_redraw(void){ }
           EOF
           aarch64-linux-gnu-gcc -static -O2 -o rootfs/bin/qcatgui qcatgui.c -lm
+          # GUI живёт и в initramfs — чтобы режим восстановления работал даже без диска
+          cp rootfs/bin/qcatgui initramfs/bin/qcatgui
 
       - name: Установщик пакетов qpkg и демо-приложение
         run: |
@@ -948,6 +995,7 @@ jobs:
           echo "============================================="
           echo "  Quantum Cat Telecom OS 1.0 (ARM64)"
           echo "  Постоянный диск подключён"
+          echo "  R на домашнем экране = режим восстановления"
           echo "============================================="
           cat /etc/os-release
           qpkg list
@@ -978,6 +1026,7 @@ jobs:
           printf "quantumcat\n" > rootfs/etc/hostname
           printf "Добро пожаловать в Quantum Cat Telecom OS!\n" > rootfs/etc/motd
 
+          sudo mkdir -p initramfs/dev
           sudo mknod -m 622 initramfs/dev/console c 5 1
           sudo mknod -m 666 initramfs/dev/null c 1 3
           mkdir -p initramfs/newroot
@@ -995,6 +1044,13 @@ jobs:
           mount -t ext4 /dev/vda /newroot
           if [ $? -ne 0 ]; then
             echo "ОШИБКА: постоянный диск не подключён"
+            echo "ПЕРЕХОД В РЕЖИМ ВОССТАНОВЛЕНИЯ (RECOVERY)"
+            mkdir -p /tmp /home/cat
+            echo 1 > /tmp/RECOVERY
+            hostname quantumcat
+            clear
+            echo "RECOVERY MODE: диск не найден, GUI восстановления запущен"
+            /bin/qcatgui &
             exec /bin/sh
           fi
           echo "Переход на постоянную систему..."
@@ -1087,8 +1143,20 @@ jobs:
           key("ret")
           time.sleep(2.5)
           shot("screen-demo.ppm")
-          key("esc")      # DEMO закрывается, launcher перерисовывается
+
+          # ДЕМО закрывается, домой — и режим восстановления по R
+          key("esc")
           time.sleep(2.0)
+          key("r")
+          time.sleep(1.5)
+          shot("screen-recovery.ppm")
+
+          # выполнить REINSTALL PACKAGES (второй пункт)
+          key("down")
+          time.sleep(0.4)
+          key("ret")
+          time.sleep(2.0)
+          shot("screen-recovery-act.ppm")
 
           q("quit")
           print("Все скриншоты сняты")
@@ -1097,11 +1165,12 @@ jobs:
           python3 qmp_demo.py
 
           python3 -c "from PIL import Image
-          for n in ['home','files','settings-mem','settings-apps','settings-perms','demo']:
+          for n in ['home','files','settings-mem','settings-apps','settings-perms','demo','recovery','recovery-act']:
               Image.open(f'screen-{n}.ppm').save(f'quantum-cat-{n}.png')"
 
           for f in quantum-cat-home.png quantum-cat-files.png quantum-cat-settings-mem.png \
-                   quantum-cat-settings-apps.png quantum-cat-settings-perms.png quantum-cat-demo.png; do
+                   quantum-cat-settings-apps.png quantum-cat-settings-perms.png quantum-cat-demo.png \
+                   quantum-cat-recovery.png quantum-cat-recovery-act.png; do
             if [ ! -s "$f" ]; then
               echo "Не создан скриншот: $f"
               tail -30 serial.log || true
@@ -1143,4 +1212,6 @@ jobs:
             quantum-cat-settings-apps.png
             quantum-cat-settings-perms.png
             quantum-cat-demo.png
+            quantum-cat-recovery.png
+            quantum-cat-recovery-act.png
             serial.log
