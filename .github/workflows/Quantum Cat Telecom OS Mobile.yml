@@ -14,7 +14,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y bc bison flex libssl-dev libelf-dev libncurses-dev dwarves \
-            cpio xz-utils make gcc-aarch64-linux-gnu \
+            cpio xz-utils make gcc-aarch64-linux-gnu e2fsprogs \
             qemu-system-arm python3 python3-pil
 
       - name: Компиляция ядра Linux для ARM64
@@ -33,8 +33,10 @@ jobs:
           echo CONFIG_INPUT=y >> .config
           echo CONFIG_INPUT_EVDEV=y >> .config
           echo CONFIG_VIRTIO_INPUT=y >> .config
+          echo CONFIG_VIRTIO_BLK=y >> .config
+          echo CONFIG_VIRTIO_NET=y >> .config
+          echo CONFIG_EXT4_FS=y >> .config
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
-          # ИСПРАВЛЕНО: -j2 вместо -j$(nproc) — компилятор больше не убивается по нехватке памяти
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j2 Image
 
       - name: Компиляция BusyBox для ARM64
@@ -49,7 +51,8 @@ jobs:
           sed -i 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
           sed -i 's/^CONFIG_TC=y/# CONFIG_TC is not set/' .config
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j2
-          mkdir -p ../rootfs
+          mkdir -p ../rootfs ../initramfs
+          make CONFIG_PREFIX=../initramfs ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- install
           make CONFIG_PREFIX=../rootfs ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- install
 
       - name: Создание графической оболочки (launcher)
@@ -62,14 +65,18 @@ jobs:
           #include <stdint.h>
           #include <string.h>
           #include <time.h>
+          #include <signal.h>
           #include <sys/select.h>
+          #include <sys/statvfs.h>
+          #include <ifaddrs.h>
+          #include <netinet/in.h>
+          #include <arpa/inet.h>
           #include <linux/input.h>
 
           #define W 1024
           #define H 768
           static uint32_t fb[H][W];
 
-          /* ИСПРАВЛЕНО: rgb теперь макрос — статические массивы требуют констант компиляции */
           #define rgb(r,g,b) ((((r)&255)<<16)|(((g)&255)<<8)|((b)&255))
           static void px(int x,int y,uint32_t c){ if(x>=0&&y>=0&&x<W&&y<H) fb[y][x]=c; }
           static void fill(int x,int y,int w,int h,uint32_t c){
@@ -151,7 +158,7 @@ jobs:
           static const uint8_t G_CO[7]={0x00,0x04,0x00,0x00,0x00,0x04,0x00};
           static const uint8_t G_DT[7]={0x00,0x00,0x00,0x00,0x00,0x00,0x04};
 
-          /* кириллица для экрана ошибки */
+          /* кириллица */
           static const uint8_t G_cA[7]={0x0E,0x11,0x11,0x1F,0x11,0x11,0x11};
           static const uint8_t G_cB[7]={0x1F,0x10,0x10,0x1E,0x11,0x11,0x1E};
           static const uint8_t G_cE[7]={0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F};
@@ -161,6 +168,7 @@ jobs:
           static const uint8_t G_cN[7]={0x11,0x11,0x11,0x1F,0x11,0x11,0x11};
           static const uint8_t G_cO[7]={0x0E,0x11,0x11,0x11,0x11,0x11,0x0E};
           static const uint8_t G_cP[7]={0x1E,0x11,0x11,0x1E,0x10,0x10,0x10};
+          static const uint8_t G_cR[7]={0x1E,0x11,0x11,0x1E,0x14,0x12,0x11};
           static const uint8_t G_cS[7]={0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E};
           static const uint8_t G_cT[7]={0x1F,0x04,0x04,0x04,0x04,0x04,0x04};
           static const uint8_t G_cSh[7]={0x15,0x15,0x15,0x15,0x15,0x15,0x1F};
@@ -294,7 +302,6 @@ jobs:
           }
           static void status_bar(void){
               fill(0,0,W,36,rgb(8,8,16));
-              /* логотип-кот */
               fill(24,8,6,6,rgb(255,170,60)); fill(34,8,6,6,rgb(255,170,60));
               fill(20,12,26,14,rgb(255,170,60));
               fill(25,16,4,4,rgb(20,20,30)); fill(37,16,4,4,rgb(20,20,30));
@@ -323,6 +330,7 @@ jobs:
               app(I_CAM,  xs[2]+30,614);
               app(I_GEAR, xs[3]+30,614);
           }
+          /* НАСТРОЙКИ: все строки — настоящие данные из живой системы */
           static void render_settings(void){
               fill(0,0,W,H,rgb(16,18,28));
               status_bar();
@@ -335,15 +343,15 @@ jobs:
               char v[128];
 
               snprintf(v,sizeof(v),"%02d:%02d:%02d UTC",tm->tm_hour,tm->tm_min,tm->tm_sec);
-              draw_text("TIME",80,160,2,rgb(150,158,190));
-              draw_text(v,W-80-text_w(v,2),160,2,rgb(255,255,255));
+              draw_text("TIME",80,140,2,rgb(150,158,190));
+              draw_text(v,W-80-text_w(v,2),140,2,rgb(255,255,255));
 
               double up=0;
               FILE *f=fopen("/proc/uptime","r");
               if(f){ if(fscanf(f,"%lf",&up)<1) up=0; fclose(f); }
               snprintf(v,sizeof(v),"%d:%02d:%02d",(int)up/3600,((int)up/60)%60,(int)up%60);
-              draw_text("UPTIME",80,240,2,rgb(150,158,190));
-              draw_text(v,W-80-text_w(v,2),240,2,rgb(255,255,255));
+              draw_text("UPTIME",80,200,2,rgb(150,158,190));
+              draw_text(v,W-80-text_w(v,2),200,2,rgb(255,255,255));
 
               long mtot=0,mavail=0;
               f=fopen("/proc/meminfo","r");
@@ -356,20 +364,55 @@ jobs:
                   fclose(f);
               }
               snprintf(v,sizeof(v),"%ldM OF %ldM",mavail/1024,mtot/1024);
-              draw_text("MEMORY",80,320,2,rgb(150,158,190));
+              draw_text("MEMORY",80,260,2,rgb(150,158,190));
+              draw_text(v,W-80-text_w(v,2),260,2,rgb(255,255,255));
+
+              /* реальный IP с eth0 (DHCP) */
+              snprintf(v,sizeof(v),"NO LINK");
+              struct ifaddrs *ifa=0;
+              if(getifaddrs(&ifa)==0){
+                  for(struct ifaddrs *p=ifa;p;p=p->ifa_next){
+                      if(p->ifa_addr && p->ifa_addr->sa_family==AF_INET &&
+                         p->ifa_name && !strncmp(p->ifa_name,"eth0",4)){
+                          struct sockaddr_in *a=(struct sockaddr_in*)p->ifa_addr;
+                          snprintf(v,sizeof(v),"%s",inet_ntoa(a->sin_addr));
+                          break;
+                      }
+                  }
+                  freeifaddrs(ifa);
+              }
+              draw_text("NETWORK",80,320,2,rgb(150,158,190));
               draw_text(v,W-80-text_w(v,2),320,2,rgb(255,255,255));
+
+              /* имя хоста из ядра */
+              char hn[64]={0};
+              gethostname(hn,sizeof(hn));
+              if(!hn[0]) snprintf(hn,sizeof(hn),"UNKNOWN");
+              draw_text("HOSTNAME",80,380,2,rgb(150,158,190));
+              draw_text(hn,W-80-text_w(hn,2),380,2,rgb(255,255,255));
+
+              /* реальное место на постоянном диске */
+              struct statvfs st;
+              unsigned long usedm=0,totm=0;
+              if(statvfs("/",&st)==0 && st.f_blocks){
+                  totm=(unsigned long)(st.f_blocks/1024)*(unsigned long)(st.f_frsize/1024);
+                  usedm=totm-(unsigned long)(st.f_bavail/1024)*(unsigned long)(st.f_frsize/1024);
+              }
+              snprintf(v,sizeof(v),"%luM OF %luM",usedm/1024,totm/1024);
+              draw_text("DISK",80,440,2,rgb(150,158,190));
+              draw_text(v,W-80-text_w(v,2),440,2,rgb(255,255,255));
 
               v[0]=0;
               f=fopen("/proc/sys/kernel/osrelease","r");
               if(f){ if(!fgets(v,sizeof(v),f)) v[0]=0; fclose(f);
                      v[strcspn(v,"\n")]=0; }
               if(!v[0]) snprintf(v,sizeof(v),"UNKNOWN");
-              draw_text("KERNEL",80,400,2,rgb(150,158,190));
-              draw_text(v,W-80-text_w(v,2),400,2,rgb(255,255,255));
+              draw_text("KERNEL",80,500,2,rgb(150,158,190));
+              draw_text(v,W-80-text_w(v,2),500,2,rgb(255,255,255));
 
-              fill(0,470,W,2,rgb(40,46,80));
+              fill(0,560,W,2,rgb(40,46,80));
               snprintf(v,sizeof(v),"QUANTUM CAT OS 1.0");
-              draw_text_c(v,512,520,2,rgb(110,120,160));
+              draw_text_c(v,512,600,2,rgb(110,120,160));
           }
           static void render_clock(void){
               fill(0,0,W,H,rgb(10,12,24));
@@ -383,7 +426,7 @@ jobs:
               draw_text_c(v,512,420,3,rgb(160,168,210));
               draw_text_c("UTC",512,490,2,rgb(110,120,160));
           }
-          /* ---- экран ошибки: разбитое сердце, как на картинке ---- */
+          /* экран аварии — только при настоящем сбое */
           static void render_error(void){
               uint32_t bg=rgb(0,255,255), k=rgb(0,0,0);
               fill(0,0,W,H,bg);
@@ -437,9 +480,26 @@ jobs:
 
           static void open_app(int i){
               if(i==1) view=V_SETTINGS;
-              else if(i==2) view=V_ERROR;
               else if(i==6) view=V_CLOCK;
               else { view=V_APP; app_kind=i; }
+          }
+
+          /* ---- настоящий обработчик аварий ---- */
+          static int fbfd=-1;
+          static void on_crash(int sig){
+              (void)sig;
+              render_error();
+              if(fbfd>=0){
+                  lseek(fbfd,0,SEEK_SET);
+                  write(fbfd,fb,sizeof(fb));
+              }
+              for(;;) pause();
+          }
+          static void install_crash_handlers(void){
+              signal(SIGSEGV, on_crash);
+              signal(SIGBUS,  on_crash);
+              signal(SIGFPE,  on_crash);
+              signal(SIGILL,  on_crash);
           }
 
           int main(void){
@@ -452,6 +512,8 @@ jobs:
               }
               int fd=open("/dev/fb0",O_RDWR);
               if(fd<0){ perror("fb0"); return 1; }
+              fbfd=fd;
+              install_crash_handlers();
               if(!nfd) fprintf(stderr,"нет клавиатуры, только просмотр\n");
 
               int last_min=-1, need=1;
@@ -484,7 +546,6 @@ jobs:
                                       case KEY_LEFT:  sel=(sel+7)%8; break;
                                       case KEY_DOWN:  sel=(sel+4)%8; break;
                                       case KEY_UP:    sel=(sel+4)%8; break;
-                                      case KEY_E:     view=V_ERROR; break;
                                       case KEY_ENTER: open_app(sel); break;
                                   }
                               } else if(ev.code==KEY_ESC||ev.code==KEY_BACK||ev.code==KEY_ENTER){
@@ -499,44 +560,107 @@ jobs:
           EOF
           aarch64-linux-gnu-gcc -static -O2 -o rootfs/bin/qcatgui qcatgui.c -lm
 
-      - name: Создание init
+      - name: Настройка системы (init, сеть, пользователи)
         run: |
-          cat > init <<'EOF'
+          mkdir -p rootfs/proc rootfs/sys rootfs/dev rootfs/tmp rootfs/root rootfs/home/cat \
+            rootfs/etc/init.d rootfs/var/log rootfs/var/run
+          sudo mknod -m 622 rootfs/dev/console c 5 1
+          sudo mknod -m 666 rootfs/dev/null c 1 3
+
+          cat > rootfs/etc/inittab <<'EOF'
+          ::sysinit:/etc/init.d/rcS
+          ttyAMA0::askfirst:-/bin/sh
+          ::restart:/sbin/init
+          ::ctrlaltdel:/sbin/reboot
+          EOF
+
+          cat > rootfs/etc/init.d/rcS <<'EOF'
+          #!/bin/sh
+          mount -t proc none /proc 2>/dev/null
+          mount -t sysfs none /sys 2>/dev/null
+          hostname quantumcat
+          ifconfig lo 127.0.0.1 netmask 255.0.0.0 up 2>/dev/null
+          udhcpc -i eth0 -n -q 2>/dev/null &
+          mount -t tmpfs tmpfs /tmp 2>/dev/null
+          clear
+          echo "============================================="
+          echo "  Quantum Cat Telecom OS 1.0 (ARM64)"
+          echo "  Постоянный диск подключён"
+          echo "============================================="
+          cat /etc/os-release
+          echo ""
+          /bin/qcatgui &
+          echo "GUI запущен"
+          EOF
+          chmod +x rootfs/etc/init.d/rcS
+
+          cat > rootfs/etc/os-release <<'EOF'
+          NAME="Quantum Cat Telecom OS"
+          VERSION="1.0 (ARM64)"
+          ID=quantumcat
+          PRETTY_NAME="Quantum Cat Telecom OS 1.0"
+          EOF
+
+          cat > rootfs/etc/passwd <<'EOF'
+          root:x:0:0:root:/root:/bin/sh
+          cat:x:1000:1000:Quantum Cat:/home/cat:/bin/sh
+          EOF
+          cat > rootfs/etc/group <<'EOF'
+          root:x:0:
+          cat:x:1000:
+          EOF
+          cat > rootfs/etc/hosts <<'EOF'
+          127.0.0.1 localhost quantumcat
+          EOF
+          printf "quantumcat\n" > rootfs/etc/hostname
+          printf "Добро пожаловать в Quantum Cat Telecom OS!\n" > rootfs/etc/motd
+
+          sudo mknod -m 622 initramfs/dev/console c 5 1
+          sudo mknod -m 666 initramfs/dev/null c 1 3
+          mkdir -p initramfs/newroot
+          cat > initramfs/init <<'EOF'
           #!/bin/sh
           mount -t proc none /proc
           mount -t sysfs none /sys
           mount -t devtmpfs none /dev
-          echo ""
-          echo "============================================="
-          echo "  Quantum Cat Telecom OS Mobile (ARM64)"
-          echo "  Запуск графической оболочки..."
-          echo "============================================="
-          sleep 2
-          /bin/qcatgui && echo "Launcher отрисован!" || echo "Launcher не запустился"
-          while true; do
-            setsid cttyhack sh
+          echo "Quantum Cat Telecom OS: подготовка загрузки..."
+          i=0
+          while [ ! -b /dev/vda ] && [ $i -lt 15 ]; do
             sleep 1
+            i=$((i+1))
           done
+          mount -t ext4 /dev/vda /newroot
+          if [ $? -ne 0 ]; then
+            echo "ОШИБКА: постоянный диск не подключён"
+            exec /bin/sh
+          fi
+          echo "Переход на постоянную систему..."
+          mount --move /dev /newroot/dev
+          mount --move /proc /newroot/proc
+          mount --move /sys /newroot/sys
+          exec switch_root /newroot /sbin/init
           EOF
-          cp init rootfs/init
-          chmod +x rootfs/init
+          chmod +x initramfs/init
 
-      - name: Сборка initramfs
+      - name: Сборка initramfs и постоянного диска
         run: |
-          mkdir -p rootfs/proc rootfs/sys rootfs/dev rootfs/tmp rootfs/dev/input
-          sudo mknod -m 622 rootfs/dev/console c 5 1
-          sudo mknod -m 666 rootfs/dev/null c 1 3
-          cd rootfs
+          cd initramfs
           find . | cpio -o -H newc | gzip > ../quantum-cat-initramfs.gz
+          cd ..
+          truncate -s 256M rootfs.ext4
+          sudo mkfs.ext4 -F -d rootfs rootfs.ext4
+          ls -lh quantum-cat-initramfs.gz rootfs.ext4
 
       - name: Запуск в QEMU, управление и скриншоты
         run: |
           qemu-system-aarch64 -M virt -cpu cortex-a57 -m 512M \
             -kernel linux-6.6/arch/arm64/boot/Image \
             -initrd quantum-cat-initramfs.gz \
-            -append "console=ttyAMA0" \
+            -drive if=virtio,format=raw,file=rootfs.ext4 \
+            -append "console=ttyAMA0 root=/dev/vda rw" \
             -device virtio-gpu-pci \
             -device virtio-keyboard-pci \
+            -nic user,model=virtio-net-pci \
             -display none \
             -qmp unix:/tmp/qmp.sock,server,nowait \
             -serial file:serial.log &
@@ -585,31 +709,30 @@ jobs:
           time.sleep(2.0)
           shot("screen-clock.ppm")
 
-          key("esc")
-          time.sleep(1.0)
-          key("e")
-          time.sleep(1.5)
-          shot("screen-error.ppm")
-
           q("quit")
-          print("Все четыре скриншота сняты")
+          print("Все три скриншота сняты")
           EOF
 
           python3 qmp_demo.py
 
-          python3 -c "from PIL import Image; Image.open('screen-home.ppm').save('quantum-cat-home.png'); Image.open('screen-settings.ppm').save('quantum-cat-settings.png'); Image.open('screen-clock.ppm').save('quantum-cat-clock.png'); Image.open('screen-error.ppm').save('quantum-cat-error.png')"
+          python3 -c "from PIL import Image; Image.open('screen-home.ppm').save('quantum-cat-home.png'); Image.open('screen-settings.ppm').save('quantum-cat-settings.png'); Image.open('screen-clock.ppm').save('quantum-cat-clock.png')"
 
-          for f in quantum-cat-home.png quantum-cat-settings.png quantum-cat-clock.png quantum-cat-error.png; do
+          for f in quantum-cat-home.png quantum-cat-settings.png quantum-cat-clock.png; do
             if [ ! -s "$f" ]; then
               echo "Не создан скриншот: $f"
-              tail -20 serial.log || true
+              tail -30 serial.log || true
               exit 1
             fi
           done
 
-          if grep -q "не запустился" serial.log; then
-            echo "GUI не отрисовался:"
-            tail -20 serial.log
+          if grep -q "постоянный диск не подключён" serial.log; then
+            echo "Диск не смонтировался:"
+            tail -30 serial.log
+            exit 1
+          fi
+          if ! grep -q "Постоянный диск подключён" serial.log; then
+            echo "Система не дошла до инициализации:"
+            tail -30 serial.log
             exit 1
           fi
 
@@ -622,12 +745,12 @@ jobs:
       - name: Сохранение результатов
         uses: actions/upload-artifact@v5
         with:
-          name: quantum-cat-os-arm64-gui
+          name: quantum-cat-os-arm64-full
           path: |
             linux-6.6/arch/arm64/boot/Image
             quantum-cat-initramfs.gz
+            rootfs.ext4
             quantum-cat-home.png
             quantum-cat-settings.png
             quantum-cat-clock.png
-            quantum-cat-error.png
             serial.log
