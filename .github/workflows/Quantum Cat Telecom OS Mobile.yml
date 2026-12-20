@@ -56,6 +56,7 @@ jobs:
         run: |
           cat > qcatgui.c <<'EOF'
           #include <stdio.h>
+          #include <math.h>
           #include <fcntl.h>
           #include <unistd.h>
           #include <stdint.h>
@@ -68,7 +69,8 @@ jobs:
           #define H 768
           static uint32_t fb[H][W];
 
-          static uint32_t rgb(int r,int g,int b){ return ((r&255)<<16)|((g&255)<<8)|(b&255); }
+          /* ИСПРАВЛЕНО: rgb теперь макрос — статические массивы требуют констант компиляции */
+          #define rgb(r,g,b) ((((r)&255)<<16)|(((g)&255)<<8)|((b)&255))
           static void px(int x,int y,uint32_t c){ if(x>=0&&y>=0&&x<W&&y<H) fb[y][x]=c; }
           static void fill(int x,int y,int w,int h,uint32_t c){
               for(int j=0;j<h;j++) for(int i=0;i<w;i++) px(x+i,y+j,c);
@@ -98,6 +100,18 @@ jobs:
               for(int d=-len;d<=len;d++){
                   int l=len-((d<0)?-d:d);
                   if(l>0) hline(x-l,cy+d,l,c);
+              }
+          }
+          static void tri_fill(int x0,int y0,int x1,int y1,int x2,int y2,uint32_t c){
+              int minx=x0<x1?(x0<x2?x0:x2):(x1<x2?x1:x2);
+              int maxx=x0>x1?(x0>x2?x0:x2):(x1>x2?x1:x2);
+              int miny=y0<y1?(y0<y2?y0:y2):(y1<y2?y1:y2);
+              int maxy=y0>y1?(y0>y2?y0:y2):(y1>y2?y1:y2);
+              for(int Y=miny;Y<=maxy;Y++) for(int X=minx;X<=maxx;X++){
+                  int a=(x1-x0)*(Y-y0)-(X-x0)*(y1-y0);
+                  int b=(x2-x1)*(Y-y1)-(X-x1)*(y2-y1);
+                  int cc=(x0-x2)*(Y-y2)-(X-x2)*(y0-y2);
+                  if((a>=0&&b>=0&&cc>=0)||(a<=0&&b<=0&&cc<=0)) px(X,Y,c);
               }
           }
 
@@ -137,6 +151,20 @@ jobs:
           static const uint8_t G_CO[7]={0x00,0x04,0x00,0x00,0x00,0x04,0x00};
           static const uint8_t G_DT[7]={0x00,0x00,0x00,0x00,0x00,0x00,0x04};
 
+          /* кириллица для экрана ошибки */
+          static const uint8_t G_cA[7]={0x0E,0x11,0x11,0x1F,0x11,0x11,0x11};
+          static const uint8_t G_cB[7]={0x1F,0x10,0x10,0x1E,0x11,0x11,0x1E};
+          static const uint8_t G_cE[7]={0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F};
+          static const uint8_t G_cI[7]={0x11,0x13,0x15,0x19,0x11,0x11,0x11};
+          static const uint8_t G_cK[7]={0x11,0x12,0x14,0x18,0x14,0x12,0x11};
+          static const uint8_t G_cM[7]={0x11,0x1B,0x15,0x15,0x11,0x11,0x11};
+          static const uint8_t G_cN[7]={0x11,0x11,0x11,0x1F,0x11,0x11,0x11};
+          static const uint8_t G_cO[7]={0x0E,0x11,0x11,0x11,0x11,0x11,0x0E};
+          static const uint8_t G_cP[7]={0x1E,0x11,0x11,0x1E,0x10,0x10,0x10};
+          static const uint8_t G_cS[7]={0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E};
+          static const uint8_t G_cT[7]={0x1F,0x04,0x04,0x04,0x04,0x04,0x04};
+          static const uint8_t G_cSh[7]={0x15,0x15,0x15,0x15,0x15,0x15,0x1F};
+
           static const uint8_t *glyph(char ch){
               switch(ch){
                   case 'A':return G_A; case 'B':return G_B; case 'C':return G_C;
@@ -165,6 +193,20 @@ jobs:
           }
           static void draw_text_c(const char*s,int cx,int y,int sc,uint32_t c){
               draw_text(s, cx - text_w(s,sc)/2, y, sc, c);
+          }
+
+          static const uint8_t *W_OSHIBKA[]={G_cO,G_cSh,G_cI,G_cB,G_cK,G_cA};
+          static const uint8_t *W_SISTEMA[]={G_cS,G_cI,G_cS,G_cT,G_cE,G_cM,G_cA};
+          static const uint8_t *W_NE[]={G_cN,G_cE};
+          static const uint8_t *W_RABOTAET[]={G_cR,G_cA,G_cB,G_cO,G_cT,G_cA,G_cE,G_cT};
+          static void draw_cyr(const uint8_t **g,int n,int x,int y,int sc,uint32_t c){
+              for(int i=0;i<n;i++)
+                  for(int r=0;r<7;r++) for(int b=0;b<5;b++)
+                      if(g[i][r]&(1<<(4-b))) fill(x+i*6*sc+b*sc,y+r*sc,sc,sc,c);
+          }
+          static int cyr_w(int n,int sc){ return n*6*sc-sc; }
+          static void draw_cyr_c(const uint8_t **g,int n,int cx,int y,int sc,uint32_t c){
+              draw_cyr(g,n,cx-cyr_w(n,sc)/2,y,sc,c);
           }
 
           /* ---- иконки ---- */
@@ -239,7 +281,7 @@ jobs:
           }
 
           /* ---- экраны ---- */
-          enum {V_HOME,V_SETTINGS,V_CLOCK,V_APP};
+          enum {V_HOME,V_SETTINGS,V_CLOCK,V_APP,V_ERROR};
           static int view=V_HOME, sel=0, app_kind=0;
 
           static void wallpaper(void){
@@ -298,7 +340,7 @@ jobs:
 
               double up=0;
               FILE *f=fopen("/proc/uptime","r");
-              if(f){ fscanf(f,"%lf",&up); fclose(f); }
+              if(f){ if(fscanf(f,"%lf",&up)<1) up=0; fclose(f); }
               snprintf(v,sizeof(v),"%d:%02d:%02d",(int)up/3600,((int)up/60)%60,(int)up%60);
               draw_text("UPTIME",80,240,2,rgb(150,158,190));
               draw_text(v,W-80-text_w(v,2),240,2,rgb(255,255,255));
@@ -319,7 +361,7 @@ jobs:
 
               v[0]=0;
               f=fopen("/proc/sys/kernel/osrelease","r");
-              if(f){ fgets(v,sizeof(v),f); fclose(f);
+              if(f){ if(!fgets(v,sizeof(v),f)) v[0]=0; fclose(f);
                      v[strcspn(v,"\n")]=0; }
               if(!v[0]) snprintf(v,sizeof(v),"UNKNOWN");
               draw_text("KERNEL",80,400,2,rgb(150,158,190));
@@ -341,6 +383,38 @@ jobs:
               draw_text_c(v,512,420,3,rgb(160,168,210));
               draw_text_c("UTC",512,490,2,rgb(110,120,160));
           }
+          /* ---- экран ошибки: разбитое сердце, как на картинке ---- */
+          static void render_error(void){
+              uint32_t bg=rgb(0,255,255), k=rgb(0,0,0);
+              fill(0,0,W,H,bg);
+              int cx=512, cy=250, sc=7;
+              for(int i=0;i<2200;i++){
+                  double t=i*6.2831853/2200.0;
+                  double x=16.0*sin(t)*sin(t)*sin(t);
+                  double y=13.0*cos(t)-5.0*cos(2.0*t)-2.0*cos(3.0*t)-cos(4.0*t);
+                  int X=cx+(int)(x*sc);
+                  int Y=cy-(int)(y*sc)+18;
+                  fill(X-1,Y-1,3,3,k);
+              }
+              int topY=cy-12*sc+18;
+              int botY=cy+17*sc+18;
+              for(int Y=topY-30;Y<=botY+8;Y++)
+                  for(int X=cx-3;X<=cx+3;X++)
+                      px(X,Y,bg);
+              int off[13]={0,-4,2,-5,1,-3,4,-2,3,-5,2,-4,0};
+              for(int i=0;i<13;i++){
+                  int Y=230+i*10;
+                  hline(cx-6+off[i],Y,5,k);
+                  hline(cx+1+off[i]/2,Y,5,k);
+              }
+              circle(cx-118,cy-8,12,k);
+              tri_fill(cx+62,cy-118,cx+102,cy-102,cx+92,cy-62,k);
+              draw_cyr_c(W_OSHIBKA,6,512,430,5,k);
+              int x0=512-cyr_w(10,3)/2;
+              draw_cyr(W_SISTEMA,7,x0,540,3,k);
+              draw_cyr(W_NE,2,x0+8*18,540,3,k);
+              draw_cyr_c(W_RABOTAET,8,512,596,3,k);
+          }
           static void render_app_screen(void){
               fill(0,0,W,H,rgb(14,16,30));
               status_bar();
@@ -356,12 +430,14 @@ jobs:
                   case V_HOME: render_home(); break;
                   case V_SETTINGS: render_settings(); break;
                   case V_CLOCK: render_clock(); break;
+                  case V_ERROR: render_error(); break;
                   default: render_app_screen(); break;
               }
           }
 
           static void open_app(int i){
               if(i==1) view=V_SETTINGS;
+              else if(i==2) view=V_ERROR;
               else if(i==6) view=V_CLOCK;
               else { view=V_APP; app_kind=i; }
           }
@@ -408,6 +484,7 @@ jobs:
                                       case KEY_LEFT:  sel=(sel+7)%8; break;
                                       case KEY_DOWN:  sel=(sel+4)%8; break;
                                       case KEY_UP:    sel=(sel+4)%8; break;
+                                      case KEY_E:     view=V_ERROR; break;
                                       case KEY_ENTER: open_app(sel); break;
                                   }
                               } else if(ev.code==KEY_ESC||ev.code==KEY_BACK||ev.code==KEY_ENTER){
@@ -420,7 +497,7 @@ jobs:
               return 0;
           }
           EOF
-          aarch64-linux-gnu-gcc -static -O2 -o rootfs/bin/qcatgui qcatgui.c
+          aarch64-linux-gnu-gcc -static -O2 -o rootfs/bin/qcatgui qcatgui.c -lm
 
       - name: Создание init
         run: |
@@ -508,15 +585,21 @@ jobs:
           time.sleep(2.0)
           shot("screen-clock.ppm")
 
+          key("esc")
+          time.sleep(1.0)
+          key("e")
+          time.sleep(1.5)
+          shot("screen-error.ppm")
+
           q("quit")
-          print("Все три скриншота сняты")
+          print("Все четыре скриншота сняты")
           EOF
 
           python3 qmp_demo.py
 
-          python3 -c "from PIL import Image; Image.open('screen-home.ppm').save('quantum-cat-home.png'); Image.open('screen-settings.ppm').save('quantum-cat-settings.png'); Image.open('screen-clock.ppm').save('quantum-cat-clock.png')"
+          python3 -c "from PIL import Image; Image.open('screen-home.ppm').save('quantum-cat-home.png'); Image.open('screen-settings.ppm').save('quantum-cat-settings.png'); Image.open('screen-clock.ppm').save('quantum-cat-clock.png'); Image.open('screen-error.ppm').save('quantum-cat-error.png')"
 
-          for f in quantum-cat-home.png quantum-cat-settings.png quantum-cat-clock.png; do
+          for f in quantum-cat-home.png quantum-cat-settings.png quantum-cat-clock.png quantum-cat-error.png; do
             if [ ! -s "$f" ]; then
               echo "Не создан скриншот: $f"
               tail -20 serial.log || true
@@ -546,4 +629,5 @@ jobs:
             quantum-cat-home.png
             quantum-cat-settings.png
             quantum-cat-clock.png
+            quantum-cat-error.png
             serial.log
